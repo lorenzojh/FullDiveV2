@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+backups/
+logs/
+models/
+AppleSpeech.app/
+FullDiveOverlay.app/
+activity.json
+overlay_state.txt
+runtime_status.txt
+usage.db
