@@ -4,6 +4,8 @@ from voice_router import ask_agent
 from usage_tracker import status, enabled
 import time
 import queue
+import threading
+import subprocess
 from collections import deque
 
 import numpy as np
@@ -29,27 +31,34 @@ print("Starting FullDive Voice...", flush=True)
 
 vad = load_silero_vad(onnx=True)
 
+speech_lock = threading.Lock()
+speech_process = None
+
+def interrupt():
+    global speech_process
+    with speech_lock:
+        if speech_process is not None and speech_process.poll() is None:
+            speech_process.terminate()
+        speech_process = None
+
 def speak(text):
-    import subprocess
     from diagnostics import activity
-
+    global speech_process
+    if not text or not enabled(): return
     activity(text)
+    interrupt()
+    # Short spoken feedback reduces microphone echo and keeps commands moving.
     message = str(text).strip()
-    if not message:
-        return
+    if len(message) > 100: return  # Full response remains in console and overlay.
+    if __import__("os").environ.get("FULLDIVE_SPEAK", "0") != "1": return
+    with speech_lock:
+        try:
+            speech_process = subprocess.Popen(['/usr/bin/say', message])
+        except OSError as error:
+            print(f'Local speech failed: {error}', flush=True)
 
-    try:
-        subprocess.run(
-            ["/usr/bin/say", message],
-            check=True,
-            timeout=60,
-        )
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        print(f"Local speech failed: {error}", flush=True)
-
-def listen():
+def listen(audio_queue, generation):
     status("Listening")
-    audio_queue = queue.Queue(maxsize=128)
     pre_roll = deque(maxlen=10)
     frames = []
 
@@ -67,73 +76,58 @@ def listen():
 
     vad.reset_states()
 
-    def callback(indata, frame_count, timing, status):
-        try:
-            audio_queue.put_nowait(
-                indata[:, 0].copy()
-            )
-        except queue.Full:
-            pass
-
     print("\nListening...", flush=True)
 
-    with sd.InputStream(
-        samplerate=SAMPLE_RATE,
-        channels=1,
-        dtype="float32",
-        blocksize=BLOCK_SIZE,
-        callback=callback
-    ):
-        while True:
-            if not enabled():
-                return None
-            try:
-                chunk = audio_queue.get(timeout=0.1)
-            except queue.Empty:
-                continue
+    while True:
+        if not enabled() or generation != session_generation:
+            return None
+        try:
+            chunk = audio_queue.get(timeout=0.1)
+        except queue.Empty:
+            continue
 
-            probability = vad(
-                torch.from_numpy(chunk),
-                SAMPLE_RATE
-            ).item()
+        probability = vad(
+            torch.from_numpy(chunk),
+            SAMPLE_RATE
+        ).item()
 
-            is_voice = probability >= SPEECH_THRESHOLD
+        is_voice = probability >= SPEECH_THRESHOLD
 
-            if not speaking:
-                pre_roll.append(chunk)
-
-                if is_voice:
-                    speaking = True
-                    frames.extend(pre_roll)
-                    voiced_blocks = 1
-                    status("Speech detected")
-                    print("Speech detected", flush=True)
-
-                continue
-
-            frames.append(chunk)
+        if not speaking:
+            pre_roll.append(chunk)
 
             if is_voice:
+                interrupt()
+                speaking = True
+                frames.extend(pre_roll)
+                voiced_blocks = 1
+                status("Speech detected")
+                print("Speech detected", flush=True)
+
+            continue
+
+        frames.append(chunk)
+
+        if is_voice:
+            silent_blocks = 0
+            voiced_blocks += 1
+        else:
+            silent_blocks += 1
+
+        if (
+            silent_blocks >= silence_limit
+            or len(frames) >= max_blocks
+        ):
+            if voiced_blocks < 5:
+                frames.clear()
+                pre_roll.clear()
+                speaking = False
                 silent_blocks = 0
-                voiced_blocks += 1
-            else:
-                silent_blocks += 1
+                voiced_blocks = 0
+                vad.reset_states()
+                continue
 
-            if (
-                silent_blocks >= silence_limit
-                or len(frames) >= max_blocks
-            ):
-                if voiced_blocks < 5:
-                    frames.clear()
-                    pre_roll.clear()
-                    speaking = False
-                    silent_blocks = 0
-                    voiced_blocks = 0
-                    vad.reset_states()
-                    continue
-
-                return np.concatenate(frames)
-
+            return np.concatenate(frames)
 
 def transcribe(audio):
     import subprocess
@@ -183,49 +177,62 @@ def transcribe(audio):
     )
     return text
 
+session_generation = 0
+
 def main():
-    print("\nFullDive Voice is ready.")
-    print("Say 'stop listening' to exit.")
-
-    status("Idle")
-
+    global session_generation
+    from voice_router import reset
+    from diagnostics import failure
+    audio_queue = queue.Queue(maxsize=128)
+    utterances = queue.Queue(maxsize=2)
+    def callback(indata, frame_count, timing, flags):
+        if not enabled(): return
+        try: audio_queue.put_nowait(indata[:,0].copy())
+        except queue.Full:
+            try: audio_queue.get_nowait()
+            except queue.Empty: pass
+    def worker():
+        while True:
+            generation, audio = utterances.get()
+            if generation != session_generation or not enabled(): continue
+            try:
+                text = transcribe(audio)
+                if generation != session_generation or not enabled() or not text: continue
+                print(f'You: {text}', flush=True)
+                if text.lower().strip('.!?') == 'stop listening':
+                    Path(__file__).resolve().with_name('overlay_state.txt').write_text('idle')
+                    interrupt()
+                    continue
+                response = ask_agent(text)
+                print(f'FullDive: {response}', flush=True)
+                if generation == session_generation and utterances.empty(): speak(response)
+            except Exception:
+                failure('VOICE_WORKER_FAILED')
+    threading.Thread(target=worker, daemon=True).start()
+    print('FullDive browser voice ready.', flush=True)
     while True:
         if not enabled():
-            import desktop_commands
-            desktop_commands.pending = None
-            status("Idle")
-            time.sleep(0.2)
+            interrupt()
+            status('Idle')
+            time.sleep(.1)
             continue
+        session_generation += 1
+        reset()
+        while not audio_queue.empty():
+            try: audio_queue.get_nowait()
+            except queue.Empty: break
+        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype='float32', blocksize=BLOCK_SIZE, callback=callback):
+            while enabled():
+                audio = listen(audio_queue, session_generation)
+                if audio is not None and enabled():
+                    try: utterances.put_nowait((session_generation, audio))
+                    except queue.Full: print('Voice queue full; please repeat.', flush=True)
+        session_generation += 1
+        interrupt()
 
-        audio = listen()
-        if audio is None or not enabled():
-            continue
-
-        status("Transcribing")
-        text = transcribe(audio)
-        if not enabled():
-            continue
-
-        if not text:
-            continue
-
-        print(f"\nYou: {text}", flush=True)
-
-        if text.lower().strip(".!?") == "stop listening":
-            from pathlib import Path
-            Path("overlay_state.txt").write_text("idle")
-            status("Idle")
-            continue
-
-        # Temporary response until Codex is connected.
-        status("Processing")
-        response = ask_agent(text)
-
-        print(f"FullDive: {response}", flush=True)
-        speak(response)
-
-try:
-    main()
-except KeyboardInterrupt:
-    sd.stop()
-    print("\nFullDive stopped.")
+if __name__ == '__main__':
+    try: main()
+    except KeyboardInterrupt: pass
+    finally:
+        interrupt()
+        status('Idle')

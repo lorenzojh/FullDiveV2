@@ -70,6 +70,24 @@ def parse(text):
     text = normalize(text)
     lower = text.lower()
 
+    # Resolve search phrases before generic typing and clicking.
+    m = re.fullmatch(r"(?:search|look up|find) (?:on )?(google|youtube|wikipedia)(?: for)? (.+)", text, re.I)
+    if m:
+        base = {"google":"https://www.google.com/search?q=", "youtube":"https://www.youtube.com/results?search_query=", "wikipedia":"https://en.wikipedia.org/wiki/Special:Search?search="}[m[1].lower()]
+        return "navigate", base + quote_plus(m[2])
+    m = re.fullmatch(r"(?:type|enter|put) (?:into |in )?(?:the )?(?:google )?search (?:bar|box|field) (.+)", text, re.I)
+    if not m:
+        m = re.fullmatch(r"(?:type|enter|put) (.+?) (?:into|in) (?:the )?(?:google )?search (?:bar|box|field)", text, re.I)
+    if m: return "type_search", m[1]
+    m = re.fullmatch(r"(?:look up|search for|find me|show me results for) (.+)", text, re.I)
+    if m and not re.search(r" on (?:youtube|wikipedia|google)$", m[1], re.I):
+        return "navigate", "https://www.google.com/search?q=" + quote_plus(m[1])
+    m = re.fullmatch(r"(?:search|look up) (.+) on (google|youtube)", text, re.I)
+    if m: return "navigate", ("https://www.google.com/search?q=" if m[2].lower()=="google" else "https://www.youtube.com/results?search_query=") + quote_plus(m[1])
+    if lower in ("a little further", "further down", "keep scrolling", "scroll some more"): return "scroll", 600
+    if lower in ("a little higher", "further up"): return "scroll", -600
+    if lower in ("stop the video", "stop playing", "pause it"): return "media", "pause"
+    if lower in ("play it", "resume it", "keep playing"): return "media", "play"
     rules = [
         (
             r"(?:close|remove) (?:this|current|the) tab",
@@ -519,4 +537,6 @@ set active tab index of front window to {value}
     except Exception:
         failure("EXTENDED_BROWSER_FAILED")
 
+        if "not allowed to send keystrokes" in str(__import__('sys').exc_info()[1]):
+            return "Enable Accessibility for the app launching FullDive in System Settings."
         return "I couldn't complete that browser command."

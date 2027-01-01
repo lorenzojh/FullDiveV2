@@ -102,14 +102,16 @@ for label, examples in EXAMPLES.items():
 
 
 def embed(texts):
-    encoded = tokenizer.encode_batch(texts)
+    encoded = [tokenizer.encode(t) for t in texts]
+    width = max(min(len(e.ids), 64) for e in encoded)
+    pad = tokenizer.token_to_id("[PAD]") or 0
 
     ids = np.array(
-        [e.ids for e in encoded], dtype=np.int64
+        [e.ids[:width] + [pad] * max(0, width-len(e.ids)) for e in encoded], dtype=np.int64
     )
 
     mask = np.array(
-        [e.attention_mask for e in encoded],
+        [e.attention_mask[:width] + [0] * max(0, width-len(e.attention_mask)) for e in encoded],
         dtype=np.int64
     )
 
@@ -168,8 +170,8 @@ def initialize():
         str(MODEL / "tokenizer.json")
     )
 
-    tokenizer.enable_padding()
-    tokenizer.enable_truncation(max_length=64)
+    if hasattr(tokenizer, "enable_truncation"):
+        tokenizer.enable_truncation(max_length=64)
 
     reference_vectors = embed(sentences)
 
