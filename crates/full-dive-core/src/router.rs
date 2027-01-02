@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum App { Notepad, Calculator, Explorer, PowerShell, Chrome, Brave, Edge, Registered(String) }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {

@@ -1,5 +1,5 @@
 use crate::{bridge, router::{Action, App}};
-use full_dive_core::{browser_dispatch::{self, BrowserDispatch}, Target};
+use full_dive_core::{browser_dispatch::{self, BrowserDispatch}, desktop_contract::{self, DesktopAction, DesktopCommand}, Target};
 use serde_json::{json, Value};
 
 pub fn browser(command: &Value) -> Result<Value,String> { bridge::request(command).map_err(bridge::BridgeError::message) }
@@ -64,9 +64,8 @@ fn execute_browser(dispatch: BrowserDispatch) -> Result<String, String> {
 static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn verified_read(action: &Action) -> bool {
-    matches!(action, Action::ActiveWindow | Action::ListWindows | Action::InspectDesktop |
-        Action::FocusedElement | Action::InspectActiveWindow | Action::ReadScreen |
-        Action::System("pwd" | "ls" | "git status")) ||
+    desktop_contract::from_router(action).ok().flatten().map(|cmd| cmd.is_read_only()).unwrap_or(false) ||
+        matches!(action, Action::System("pwd" | "ls" | "git status")) ||
         matches!(action, Action::Browser(v) if matches!(v["op"].as_str(),
             Some("list_tabs" | "page_info" | "read_page" | "inspect_page")))
 }
@@ -93,12 +92,14 @@ pub fn execute(action: &Action) -> full_dive_core::ToolResult {
     let result = match browser_dispatch::from_router(action) {
         Err(error) => ToolResult::error(request_id, ResultState::Rejected, "invalid_browser_command", error.into()),
         Ok(Some(dispatch)) => classify_result(request_id, action, execute_browser(dispatch)),
-        Ok(None) if matches!(action, Action::Launch(_) | Action::ActiveWindow | Action::ListWindows |
-            Action::InspectDesktop | Action::FocusedElement | Action::InspectActiveWindow | Action::ReadScreen |
-            Action::DesktopClick(_) | Action::DesktopSetText(_) | Action::Browser(_) | Action::ChangeDir(_) | Action::System(_)) =>
-            classify_result(request_id, action, execute_inner(action)),
-        Ok(None) => ToolResult::error(request_id, ResultState::Rejected, "not_platform_action",
-            "Not an executable platform action.".into()),
+        Ok(None) => match desktop_contract::from_router(action) {
+            Err(error) => ToolResult::error(request_id, ResultState::Rejected, "invalid_desktop_command", error.into()),
+            Ok(Some(command)) => classify_result(request_id, action, execute_desktop(command)),
+            Ok(None) if matches!(action, Action::Browser(_) | Action::ChangeDir(_) | Action::System(_)) =>
+                classify_result(request_id, action, execute_inner(action)),
+            Ok(None) => ToolResult::error(request_id, ResultState::Rejected, "not_platform_action",
+                "Not an executable platform action.".into()),
+        },
     };
     crate::debug_log::event("tool", &format!("request_id={} status={:?} error_code={:?} elapsed_ms={}",
         result.request_id, result.status, result.error_code, now.elapsed().as_millis()));
@@ -149,23 +150,37 @@ mod execution_tests {
         assert_eq!(result.error_code.as_deref(), Some("invalid_browser_command"));
     }
     #[test]
+    fn malformed_desktop_actions_rejected_before_io() {
+        for action in [Action::DesktopClick("".into()), Action::DesktopSetText("x".repeat(4097)),
+                       Action::Launch(App::Registered("bad\nname".into()))] {
+            let result = execute(&action);
+            assert_eq!(result.status, ResultState::Rejected);
+            assert_eq!(result.error_code.as_deref(), Some("invalid_desktop_command"));
+        }
+    }
+    #[test]
     fn non_platform_action_rejected_without_execution() {
         let result = execute(&Action::Help);
         assert_eq!(result.status, ResultState::Rejected);
         assert_eq!(result.error_code.as_deref(), Some("not_platform_action"));
     }
 }
+fn execute_desktop(command: DesktopCommand) -> Result<String, String> {
+    command.validate().map_err(str::to_owned)?;
+    match command.action {
+        DesktopAction::Launch { app } => imp::launch(&app),
+        DesktopAction::ActiveWindow => imp::active_window(),
+        DesktopAction::ListWindows => imp::list_windows(),
+        DesktopAction::InspectDesktop => powershell("inspect_desktop", ""),
+        DesktopAction::FocusedElement => powershell("focused_element", ""),
+        DesktopAction::InspectActiveWindow => desktop("inspect", ""),
+        DesktopAction::ReadScreen => desktop("ocr", ""),
+        DesktopAction::Click { label } => desktop("click", &label),
+        DesktopAction::SetText { text } => desktop("set_text", &text),
+    }
+}
 fn execute_inner(action:&Action)->Result<String,String>{
     match action{
-        Action::Launch(a)=>imp::launch(a),
-        Action::ActiveWindow=>imp::active_window(),
-        Action::ListWindows=>imp::list_windows(),
-        Action::InspectDesktop=>powershell("inspect_desktop",""),
-        Action::FocusedElement=>powershell("focused_element",""),
-        Action::InspectActiveWindow=>desktop("inspect",""),
-        Action::ReadScreen=>desktop("ocr",""),
-        Action::DesktopClick(name)=>desktop("click",name),
-        Action::DesktopSetText(text)=>desktop("set_text",text),
         Action::Browser(cmd)=> {
             if cmd["op"]=="copy_url" || cmd["op"]=="copy_selection" {
                 let v=browser(cmd)?;

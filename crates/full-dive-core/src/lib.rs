@@ -140,3 +140,5 @@ pub mod browser_contract;
 mod aliases;
 
 pub mod browser_dispatch;
+
+pub mod desktop_contract;
