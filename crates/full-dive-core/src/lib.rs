@@ -128,3 +128,9 @@ mod tests {
 
 // Shared deterministic parser; execution remains in platform adapters.
 pub mod router;
+
+pub mod context;
+
+pub mod execution;
+
+pub mod permission;

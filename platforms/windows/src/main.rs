@@ -11,7 +11,8 @@ mod overlay;
 #[cfg(windows)]
 mod native_ui;
 mod planner;
-use router::{route, Action};
+use router::Action;
+use full_dive_core::context::{Context, Pending};
 use std::io::{self,Write};
 use std::time::{Duration,Instant};
 use serde_json::json;
@@ -19,7 +20,6 @@ use serde_json::json;
 const HELP:&str=include_str!("../COMMANDS.txt");
 const EXPIRY:Duration=Duration::from_secs(120);
 struct Prepared { code:String, at:Instant }
-enum Pending { Open, Search, Find }
 #[derive(Default)]
 struct Session {
     speak:bool,
@@ -27,9 +27,8 @@ struct Session {
     overlay_mode:bool,
     awaiting_run:bool,
     remote_task:Option<planner::Task>,
-    last:Option<Action>,
     prepared:Option<Prepared>,
-    pending:Option<Pending>,
+    context:Context,
 }
 fn get_block(index:Option<usize>)->Result<(String,String),String>{
     let value=platform::browser(&json!({"op":"code_block","value":index}))?;
@@ -75,7 +74,7 @@ impl Session {
         }
     }
     fn ask_remote(&mut self,mut task:planner::Task)->(bool,bool){
-        self.pending=None;
+        self.context.clear();
         let result=planner::plan(&task,|phase,detail|self.status(phase,detail));
         match result{
             Ok(reply)=>{
@@ -110,7 +109,7 @@ impl Session {
         let Some(proposal)=task.pending.take() else{self.remote_task=Some(task);self.status("error","No remote action is pending.");return (true,false)};
         if !proposal.valid(){self.remote_task=Some(task);self.status("error","Remote proposal expired. Ask again.");return (true,false);}
         self.status("executing",&overlay::summary(&proposal.action));
-        match platform::execute(&proposal.action){
+        match platform::execute(&proposal.action).into_legacy(){
             Ok(result)=>{
                 task.record(&proposal.command,&result);
                 let message=if task.finished{format!("{result}\n\nTask reached the six-step limit. Start a new request if needed.")}
@@ -126,22 +125,7 @@ impl Session {
         }
     }
     fn resolve(&mut self,input:&str)->Result<Action,String>{
-        let parsed=route(input);
-        // Explicit control commands take precedence over a pending question.
-        if matches!(&parsed,Ok(Action::Cancel|Action::Quit|Action::Help)){
-            self.pending=None;return parsed;
-        }
-        match self.pending.take(){
-            Some(Pending::Open)=>{
-                match parsed { Ok(a @ (Action::OpenUrl(_)|Action::Launch(_)))=>Ok(a), _=>route(&format!("open {input}")) }
-            }
-            Some(Pending::Search)=>{
-                if input.trim().is_empty(){Err("Search query missing.".into())}
-                else{route(&format!("search for {input}"))}
-            }
-            Some(Pending::Find)=>if input.trim().is_empty(){Err("Find text missing.".into())}else if input.chars().any(char::is_control){Err("Use a single-line search.".into())}else{Ok(Action::Browser(json!({"op":"find_text","value":input})))},
-            None=>parsed,
-        }
+        self.context.resolve(input)
     }
     fn handle(&mut self,input:&str,dry:bool,interactive:bool)->(bool,bool){
         debug_log::event("command","Received command");
@@ -188,7 +172,6 @@ impl Session {
             match result{Ok(text)=>{self.respond(&text);return (true,true);},Err(e)=>{self.status("error",&e);return (true,false);}}
         }
         let action=match self.resolve(input){
-            Ok(Action::Repeat)=>match self.last.clone(){Some(a)=>a,None=>{eprintln!("No repeatable action has succeeded.");self.status("error","No repeatable action has succeeded.");return (true,false);}},
             Ok(a)=>a,
             Err(e)=>{
                 if !dry && planner::auto_fallback() && e.starts_with("Command not recognized") && !input.trim().is_empty(){
@@ -199,6 +182,37 @@ impl Session {
                 eprintln!("{e}");self.status("error",&e);return (true,false);
             }
         };
+        self.handle_resolved(action,dry,interactive)
+    }
+    // Probe a copy so a transcript requiring review cannot consume a pending fragment
+    // or mutate the live context. This path never invokes AI fallback or shell review.
+    fn automatic_candidate(&self,input:&str)->Option<(Context,Action)>{
+        if self.prepared.is_some() || self.awaiting_run ||
+            self.remote_task.as_ref().and_then(|task|task.pending.as_ref()).is_some() {
+            return None;
+        }
+        let lower=input.trim().trim_end_matches(['.','!','?']).trim().to_ascii_lowercase();
+        if lower.starts_with("ask ai") || lower.starts_with("ai ") ||
+            matches!(lower.as_str(),"run"|"approve action"|"reject action") {
+            return None;
+        }
+        let mut context=self.context.clone();
+        let action=context.resolve(input).ok()?;
+        if !full_dive_core::permission::ExecutionMode::Automatic.allows_voice_action(&action){
+            return None;
+        }
+        Some((context,action))
+    }
+    #[cfg(windows)]
+    fn handle_automatic(&mut self,input:&str)->bool{
+        let Some((context,action))=self.automatic_candidate(input) else{return false;};
+        self.context=context;
+        self.status("auto_dispatched","Automatic mode accepted a local command.");
+        // Execute exactly the action that passed policy, without routing the text again.
+        let _=self.handle_resolved(action,false,true);
+        true
+    }
+    fn handle_resolved(&mut self,action:Action,dry:bool,interactive:bool)->(bool,bool){
         debug_log::event("router",&overlay::summary(&action));
         debug_log::detail("router",&format!("Selected rule: {action:?}"));
         if !matches!(&action,Action::Help|Action::Cancel|Action::Quit) && self.remote_task.as_ref().and_then(|task|task.pending.as_ref()).is_some(){
@@ -208,17 +222,17 @@ impl Session {
         match &action {
             Action::Quit=>return (false,true),
             Action::Help=>{println!("{HELP}");self.status("result",HELP);return (true,true);}
-            Action::NeedOpen=>{self.pending=Some(Pending::Open);self.respond("What should I open?");return (true,true);}
-            Action::NeedSearch=>{self.pending=Some(Pending::Search);self.respond("Search for what?");return (true,true);}
+            Action::NeedOpen=>{self.context.prompt(Pending::Open);self.respond("What should I open?");return (true,true);}
+            Action::NeedSearch=>{self.context.prompt(Pending::Search);self.respond("Search for what?");return (true,true);}
             Action::Say(s)=>{self.respond(s);return (true,true);}
-            Action::Cancel=>{self.pending=None;self.prepared=None;self.awaiting_run=false;self.remote_task=None;self.respond("Cancelled. No pending command.");return (true,true);}
-            Action::Browser(v) if v["op"]=="find" => {self.pending=Some(Pending::Find);self.respond("Find what on this page?");return (true,true);}
+            Action::Cancel=>{self.context.clear();self.prepared=None;self.awaiting_run=false;self.remote_task=None;self.respond("Cancelled. No pending command.");return (true,true);}
+            Action::Browser(v) if v["op"]=="find" => {self.context.prompt(Pending::Find);self.respond("Find what on this page?");return (true,true);}
             _=>{}
         }
         if dry{
             println!("[rules | AI tokens: 0] {action:?}\nDry run: no action executed.");
             self.status("result",&format!("Dry run: {}. No action taken.",overlay::summary(&action)));
-            if action.repeatable(){self.last=Some(action);}
+            self.context.record(&action);
             return (true,true);
         }
         println!("[rules | AI tokens: 0]");
@@ -251,11 +265,11 @@ impl Session {
                 }
                 else{self.run_prepared()}
             }
-            _=>platform::execute(&action)
+            _=>platform::execute(&action).into_legacy()
         };
         match outcome{
-            Ok(result)=>{self.respond(&result);if action.repeatable(){self.last=Some(action);}else{self.last=None;}(true,true)}
-            Err(e)=>{eprintln!("Action failed: {e}");self.status("error",&e);self.last=None;(true,false)}
+            Ok(result)=>{self.respond(&result);self.context.record(&action);(true,true)}
+            Err(e)=>{eprintln!("Action failed: {e}");self.status("error",&e);self.context.clear();(true,false)}
         }
     }
     fn prepare(&mut self,code:String)->Result<String,String>{
@@ -334,6 +348,7 @@ fn main(){
                 }
                 return;
             },
+            Some("--capabilities")=>{println!("{}",serde_json::to_string_pretty(&platform::capabilities()).expect("serializable capability report"));return;},
             Some("--speech-status")=>{println!("{}",platform::speech_status());return;},
             Some("--speech-compare")=>{
                 let reference=args.get(1..).unwrap_or(&[]).join(" ");
@@ -436,6 +451,20 @@ mod tests{
     #[test] fn dry_run_never_stages(){
         let mut s=Session::default();assert!(s.handle("prepare block 1",true,true).1);
         assert!(s.prepared.is_none());assert!(s.handle("run the command",true,true).1);
+    }
+    #[test] fn automatic_candidates_preserve_context_and_never_plan(){
+        let mut s=Session::default();
+        assert!(s.automatic_candidate("open notepad").is_some());
+        assert!(s.automatic_candidate("ask ai open notepad").is_none());
+        assert!(s.automatic_candidate("open powershell").is_none());
+        assert!(s.automatic_candidate("run the command").is_none());
+        s.context.prompt(Pending::Open);
+        assert!(s.automatic_candidate("open powershell").is_none());
+        assert_eq!(s.context.resolve("notepad").unwrap(),Action::Launch(router::App::Notepad));
+        s.context.prompt(Pending::Search);
+        assert!(s.automatic_candidate("approve action").is_none());
+        s.awaiting_run=true;
+        assert!(s.automatic_candidate("open notepad").is_none());
     }
     #[test] fn shell_language_allowlist(){
         assert!(is_powershell("language-powershell"));assert!(is_powershell("language-ps1"));

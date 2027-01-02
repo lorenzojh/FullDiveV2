@@ -2,6 +2,7 @@
 // UI calls are confined to the main thread. The Rust session lives on a worker thread.
 #![cfg(windows)]
 use crate::{debug_log,platform,Session};
+use full_dive_core::permission::ExecutionMode;
 use std::{cell::RefCell,ffi::c_void,ptr, sync::mpsc::{self,Receiver,Sender}};
 type Hwnd=*mut c_void;
 type Handle=*mut c_void;
@@ -53,9 +54,10 @@ const ID_COMMAND:usize=108;
 const ID_RESULT:usize=109;
 const ID_MODEL:usize=110;
 const ID_STATUS:usize=111;
+const ID_MODE:usize=112;
 const WIDTH:i32=390;
 const SHORT:i32=92;
-const TALL:i32=426;
+const TALL:i32=466;
 const HEADER:i32=32;
 #[repr(C)]
 struct Point{x:i32,y:i32}
@@ -193,7 +195,7 @@ unsafe fn draw_button(di:&DrawItem){
     let focused=di.item_state&0x10!=0;
     let title=get_text(di.hwnd);
     let primary=matches!(di.ctl_id as usize,ID_TALK|ID_RUN);
-    let active_toggle=matches!(di.ctl_id as usize,ID_DEBUG|ID_SPEAK)&&title.ends_with("on");
+    let active_toggle=matches!(di.ctl_id as usize,ID_DEBUG|ID_SPEAK|ID_MODE)&&title.ends_with("on");
     let close=di.ctl_id as usize==ID_CLOSE;
     let (fill,ink)=if disabled{(rgb(42,49,60),rgb(115,130,148))}
         else if pressed{(rgb(62,92,113),TEXT)}
@@ -261,7 +263,7 @@ fn control(parent:Hwnd,instance:Handle,class:&str,text:&str,style:u32,id:usize,x
 }
 
 #[derive(Debug)]
-enum Request{Listen,Command{ text:String,speak:bool,typed:bool },Quit}
+enum Request{Listen,Command{ text:String,speak:bool,typed:bool },Automatic{ text:String,speak:bool },Quit}
 struct Event{phase:String,detail:String}
 fn worker(rx:Receiver<Request>,tx:Sender<Event>){
     let notify=move |phase:&str,detail:&str|{
@@ -296,6 +298,13 @@ fn worker(rx:Receiver<Request>,tx:Sender<Event>){
                 }
                 session.status("done","");
             }
+            Request::Automatic{text,speak}=>{
+                session.speak=speak;
+                if !session.handle_automatic(&text){
+                    session.status("auto_review","Review required. Click Run if the transcript is correct.");
+                }
+                session.status("done","");
+            }
             Request::Command{text,speak,typed}=>{
                 if text=="RUN"&&!typed{
                     session.status("error","Type RUN manually to confirm execution.");session.status("done","");continue;
@@ -311,19 +320,22 @@ fn worker(rx:Receiver<Request>,tx:Sender<Event>){
 
 struct Ui{
     hwnd:Hwnd,talk:Hwnd,expand:Hwnd,status:Hwnd,model:Hwnd,activity:Hwnd,label:Hwnd,
-    command:Hwnd,run:Hwnd,cancel:Hwnd,speak:Hwnd,debug:Hwnd,meter:Hwnd,result_label:Hwnd,result:Hwnd,
-    expanded:bool,busy:bool,discard:bool,voice_on:bool,transcript:String,speech_note:String,last_phase:String,previous:Hwnd,
+    command:Hwnd,run:Hwnd,cancel:Hwnd,speak:Hwnd,debug:Hwnd,mode_button:Hwnd,meter:Hwnd,result_label:Hwnd,result:Hwnd,
+    expanded:bool,busy:bool,discard:bool,voice_on:bool,mode:ExecutionMode,transcript:String,speech_note:String,last_phase:String,previous:Hwnd,
     tx:Sender<Request>,rx:Receiver<Event>,last_heartbeat:std::time::Instant,
 }
 thread_local!{static UI:RefCell<Option<Ui>>=RefCell::new(None);}
 impl Ui{
+    fn talk_label(&self)->&'static str {
+        if self.mode==ExecutionMode::Automatic{"Auto talk"}else{"Talk"}
+    }
     fn set_busy(&mut self,busy:bool){
-        self.busy=busy;enable(self.talk,!busy);set_text(self.talk,"Talk");enable(self.run,!busy);enable(self.command,!busy);
+        self.busy=busy;enable(self.talk,!busy);set_text(self.talk,self.talk_label());enable(self.run,!busy);enable(self.command,!busy);enable(self.mode_button,!busy);
         set_text(self.cancel,if busy{"Discard"}else{"Cancel"});
     }
     fn set_expanded(&mut self,expanded:bool){
         self.expanded=expanded;set_text(self.expand,if expanded{"Less"}else{"Details"});
-        for c in [self.activity,self.meter,self.label,self.command,self.run,self.cancel,self.speak,self.debug,self.result_label,self.result]{show(c,expanded);}
+        for c in [self.activity,self.meter,self.label,self.command,self.run,self.cancel,self.speak,self.debug,self.mode_button,self.result_label,self.result]{show(c,expanded);}
         let (w,h)=outer_size(if expanded{TALL}else{SHORT});
         let mut r=Rect{left:0,top:0,right:0,bottom:0};
         unsafe{
@@ -339,7 +351,7 @@ impl Ui{
         let label=match phase{
             "idle"|"result"|"done"=>"Ready","mic_starting"=>"Starting microphone","listening"|"capture_ready"=>"Speak now","transcribing"=>"Transcribing locally","routing"=>"Matching local rules",
             "model"=>"Planning with OpenRouter","executing"=>"Working","speaking"=>"Speaking locally",
-            "transcript"=>"Review transcript","preview"=>"Review action","error"=>"Needs attention",_=>phase,
+            "transcript"|"auto_review"=>"Review transcript","auto_dispatched"=>"Working","preview"=>"Review action","error"=>"Needs attention",_=>phase,
         };
         set_text(self.status,label);
         if !detail.is_empty(){set_text(self.activity,&detail.chars().take(170).collect::<String>());}
@@ -366,8 +378,16 @@ impl Ui{
             ID_CLOSE=>unsafe{PostMessageW(self.hwnd,WM_CLOSE,0,0);},
             ID_SPEAK=>{self.voice_on=!self.voice_on;set_text(self.speak,if self.voice_on{"Voice: on"}else{"Voice: off"});}
             ID_EXPAND=>self.set_expanded(!self.expanded),
+            ID_MODE if !self.busy=>{
+                self.mode=if self.mode==ExecutionMode::Manual{ExecutionMode::Automatic}else{ExecutionMode::Manual};
+                let auto=self.mode==ExecutionMode::Automatic;
+                set_text(self.mode_button,if auto{"Auto: on"}else{"Auto: off"});
+                set_text(self.talk,self.talk_label());
+                set_text(self.activity,if auto{"Auto runs routine voice commands. Other commands need Run."}else{"Manual: review each transcript, then click Run."});
+                debug_log::event("execution_mode",if auto{"automatic"}else{"manual"});
+            }
             ID_TALK if self.busy&&self.last_phase=="capture_ready"=>{
-                crate::microphone::finish();enable(self.talk,false);set_text(self.talk,"Talk");self.phase("transcribing","Finishing capture. Transcribing locally.");
+                crate::microphone::finish();enable(self.talk,false);set_text(self.talk,self.talk_label());self.phase("transcribing","Finishing capture. Transcribing locally.");
             }
             ID_TALK if !self.busy=>{
                 self.set_expanded(true);self.discard=false;self.transcript.clear();self.speech_note.clear();set_text(self.command,"");set_text(self.meter,"Mic: waiting for audio");
@@ -386,7 +406,7 @@ impl Ui{
                 self.restore_target();self.request(Request::Command{text,speak,typed});
             }
             ID_CANCEL=>{
-                if self.busy{self.discard=true;crate::microphone::finish();enable(self.talk,false);set_text(self.talk,"Talk");set_text(self.activity,"Discard requested. Dispatched actions cannot be undone.");}
+                if self.busy{self.discard=true;crate::microphone::finish();enable(self.talk,false);set_text(self.talk,self.talk_label());set_text(self.activity,"Discard requested. Dispatched actions cannot be undone.");}
                 else{
                     self.transcript.clear();set_text(self.command,"");
                     self.request(Request::Command{text:"cancel command".into(),speak:false,typed:true});
@@ -410,17 +430,23 @@ impl Ui{
                 "model_info"=>{set_text(self.model,&d.chars().take(70).collect::<String>());set_text(self.activity,d);}
                 "capture_ready"=>{if !self.discard{self.phase(p,&format!("{d} Click Finish when done."));enable(self.talk,true);set_text(self.talk,"Finish");}}
                 "mic_level"=>{if !self.discard{set_text(self.meter,d);}}
-                "mic_gain"=>{set_text(self.result,d);enable(self.talk,false);set_text(self.talk,"Talk");}
-                "transcribing"=>{self.phase(p,d);enable(self.talk,false);set_text(self.talk,"Talk");}
+                "mic_gain"=>{set_text(self.result,d);enable(self.talk,false);set_text(self.talk,self.talk_label());}
+                "transcribing"=>{self.phase(p,d);enable(self.talk,false);set_text(self.talk,self.talk_label());}
                 "speech_confidence"=>{self.speech_note=d.into();}
                 "speech_engine"=>{set_text(self.model,d);}
                 "transcript"=>{
                     if !self.discard{
                         self.transcript=d.into();set_text(self.command,d);self.set_expanded(true);
-                        let note=if self.speech_note.is_empty(){"Review transcript, then click Run.".to_owned()}else{self.speech_note.clone()};
+                        let note=if self.mode==ExecutionMode::Automatic{"Automatic mode: checking local command.".to_owned()}else if self.speech_note.is_empty(){"Review transcript, then click Run.".to_owned()}else{self.speech_note.clone()};
                         self.phase(p,&note);
                     }
                     else{self.phase("idle","Transcript discarded.");}
+                }
+                "auto_review"=>{self.phase(p,d);}
+                "auto_dispatched"=>{
+                    self.transcript.clear();
+                    set_text(self.command,"");
+                    self.phase(p,d);
                 }
                 "preview"=>{set_text(self.result,d);self.set_expanded(true);self.phase(p,"Review this proposal. Nothing has run.");}
                 "result"=>{
@@ -433,7 +459,12 @@ impl Ui{
                 "error"=>{set_text(self.result,d);self.set_expanded(true);self.phase(p,"See result for details.");}
                 "done"=>{
                     self.set_busy(false);
-                    if self.discard{set_text(self.result,"Discarded result. An already dispatched action may have occurred.");self.phase("idle","Ready");self.discard=false;}
+                    if self.discard{self.transcript.clear();set_text(self.command,"");set_text(self.result,"Discarded result. An already dispatched action may have occurred.");self.phase("idle","Ready");self.discard=false;}
+                    else if self.last_phase=="transcript" && self.mode==ExecutionMode::Automatic && !self.transcript.trim().is_empty(){
+                        let text=crate::audio::spoken_command(&self.transcript).to_owned();
+                        self.restore_target();
+                        self.request(Request::Automatic{text,speak:self.voice_on});
+                    }
                     else if matches!(self.last_phase.as_str(),"routing"|"model"|"executing"|"mic_starting"|"listening"|"capture_ready"|"transcribing"|"speaking"){self.phase("idle","Ready");}
                 }
                 _=>self.phase(p,d),
@@ -518,9 +549,10 @@ pub fn run()->Result<(),String>{
         cancel:control(hwnd,instance,"BUTTON","Cancel",WS_TABSTOP|BS_OWNERDRAW,ID_CANCEL,229,232,72,32)?,
         speak:control(hwnd,instance,"BUTTON","Voice: on",WS_TABSTOP|BS_OWNERDRAW,ID_SPEAK,12,232,101,32)?,
         debug:control(hwnd,instance,"BUTTON",if debug_log::enabled(){"Logs: on"}else{"Logs: off"},WS_TABSTOP|BS_OWNERDRAW,ID_DEBUG,119,232,104,32)?,
-        result_label:control(hwnd,instance,"STATIC","Latest result / review",0,0,13,275,366,20)?,
-        result:control(hwnd,instance,"EDIT","No command yet.",WS_BORDER|WS_VSCROLL|WS_TABSTOP|0x0004|0x0800|0x0040,ID_RESULT,12,297,366,116)?,
-        expanded:false,busy:false,discard:false,voice_on:true,transcript:String::new(),speech_note:String::new(),last_phase:"idle".into(),previous,
+        mode_button:control(hwnd,instance,"BUTTON","Auto: off",WS_TABSTOP|BS_OWNERDRAW,ID_MODE,12,271,140,32)?,
+        result_label:control(hwnd,instance,"STATIC","Latest result / review",0,0,13,315,366,20)?,
+        result:control(hwnd,instance,"EDIT","No command yet.",WS_BORDER|WS_VSCROLL|WS_TABSTOP|0x0004|0x0800|0x0040,ID_RESULT,12,337,366,116)?,
+        expanded:false,busy:false,discard:false,voice_on:true,mode:ExecutionMode::Manual,transcript:String::new(),speech_note:String::new(),last_phase:"idle".into(),previous,
         tx:request_tx,rx:event_rx,last_heartbeat:std::time::Instant::now(),
     };
     let _close=control(hwnd,instance,"BUTTON","×",WS_TABSTOP|BS_OWNERDRAW,ID_CLOSE,WIDTH-35,3,29,26)?;

@@ -19,6 +19,8 @@ fn secret()->Result<String,String>{
     if s.len()!=64 || !s.bytes().all(|b|b.is_ascii_hexdigit()) {return Err("Invalid bridge key; rerun setup-browser.ps1.".into());}
     Ok(s.into())
 }
+#[cfg(windows)]
+pub fn configured() -> bool { secret().is_ok() }
 fn read_line<R:Read>(r:R)->Result<Value,String>{
     let mut reader=BufReader::new(r.take((MAX+1) as u64));
     let mut bytes=Vec::new();

@@ -21,13 +21,93 @@ fn navigate(url:&str)->Result<String,String>{
         Err(e)=>Err(e.message()),
     }
 }
-pub fn execute(action:&Action)->Result<String,String>{
-    crate::debug_log::event("tool",&crate::overlay::summary(action));
-    let now=std::time::Instant::now();
-    let result=execute_inner(action);
-    crate::debug_log::event("tool",&format!("finished success={} elapsed_ms={}",result.is_ok(),now.elapsed().as_millis()));
-    if let Err(e)=&result{crate::debug_log::detail("tool_error",e);}
+// Local IDs correlate results within this process; never include command payloads.
+static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn verified_read(action: &Action) -> bool {
+    matches!(action, Action::ActiveWindow | Action::ListWindows | Action::InspectDesktop |
+        Action::FocusedElement | Action::InspectActiveWindow | Action::ReadScreen |
+        Action::System("pwd" | "ls" | "git status")) ||
+        matches!(action, Action::Browser(v) if matches!(v["op"].as_str(),
+            Some("list_tabs" | "page_info" | "read_page" | "inspect_page")))
+}
+
+fn classify_result(request_id: String, action: &Action, result: Result<String, String>) -> full_dive_core::ToolResult {
+    use full_dive_core::{ResultState as S, ToolResult};
+    match result {
+        Ok(message) => ToolResult::success(request_id,
+            if verified_read(action) { S::Completed } else { S::Dispatched }, message),
+        Err(message) if verified_read(action) =>
+            ToolResult::error(request_id, S::Failed, "read_failed", message),
+        // Legacy mutation helpers return strings, not reliable pre/post-dispatch
+        // evidence. Do not infer failure or retry from those strings.
+        Err(message) => ToolResult::error(request_id, S::Uncertain, "effect_unconfirmed", message),
+    }
+}
+
+pub fn execute(action: &Action) -> full_dive_core::ToolResult {
+    use full_dive_core::{ResultState, ToolResult};
+    use std::sync::atomic::Ordering;
+    crate::debug_log::event("tool", &crate::overlay::summary(action));
+    let now = std::time::Instant::now();
+    let request_id = format!("{}-{}", std::process::id(), NEXT_REQUEST.fetch_add(1, Ordering::Relaxed));
+    let result = if matches!(action, Action::OpenUrl(_) | Action::WebSearch(_) | Action::Launch(_) |
+        Action::ActiveWindow | Action::ListWindows | Action::InspectDesktop | Action::FocusedElement |
+        Action::InspectActiveWindow | Action::ReadScreen | Action::DesktopClick(_) | Action::DesktopSetText(_) |
+        Action::Browser(_) | Action::ChangeDir(_) | Action::System(_)) {
+        classify_result(request_id, action, execute_inner(action))
+    } else {
+        ToolResult::error(request_id, ResultState::Rejected, "not_platform_action",
+            "Not an executable platform action.".into())
+    };
+    crate::debug_log::event("tool", &format!("request_id={} status={:?} error_code={:?} elapsed_ms={}",
+        result.request_id, result.status, result.error_code, now.elapsed().as_millis()));
+    if !result.is_success() { crate::debug_log::detail("tool_error", &result.message); }
     result
+}
+
+pub fn capabilities() -> full_dive_core::execution::CapabilityReport {
+    use full_dive_core::{execution::{CapabilityReport, CapabilityState as C}, VERSION};
+    #[cfg(windows)]
+    let (native, bridge, speech, synthesis) = (
+        C::Detected,
+        if crate::bridge::configured() { C::Detected } else { C::Missing },
+        if crate::whisper::locate().is_ok() { C::Detected } else { C::Missing },
+        if ps_path().map(|p| p.is_file()).unwrap_or(false) { C::Unverified } else { C::Missing },
+    );
+    #[cfg(not(windows))]
+    let (native, bridge, speech, synthesis) = (C::Unsupported, C::Unsupported, C::Unsupported, C::Unsupported);
+    CapabilityReport {
+        version: VERSION, platform: std::env::consts::OS.into(),
+        desktop: native, browser_bridge: bridge, native_browser_launch: native,
+        local_speech_recognition: speech, local_speech_synthesis: synthesis,
+    }
+}
+
+#[cfg(test)]
+mod execution_tests {
+    use super::*;
+    use full_dive_core::ResultState;
+    #[test]
+    fn legacy_results_are_conservative() {
+        let launch = Action::Launch(App::Notepad);
+        assert_eq!(classify_result("1".into(), &launch, Ok("accepted".into())).status, ResultState::Dispatched);
+        assert_eq!(classify_result("2".into(), &launch, Err("timeout".into())).status, ResultState::Uncertain);
+        assert_eq!(classify_result("3".into(), &Action::ListWindows, Ok("list".into())).status, ResultState::Completed);
+        assert_eq!(classify_result("4".into(), &Action::ListWindows, Err("error".into())).status, ResultState::Failed);
+    }
+    #[test]
+    fn capabilities_are_local_data() {
+        let report = capabilities();
+        assert_eq!(report.platform, std::env::consts::OS);
+        assert_eq!(report.version, full_dive_core::VERSION);
+    }
+    #[test]
+    fn non_platform_action_rejected_without_execution() {
+        let result = execute(&Action::Help);
+        assert_eq!(result.status, ResultState::Rejected);
+        assert_eq!(result.error_code.as_deref(), Some("not_platform_action"));
+    }
 }
 fn execute_inner(action:&Action)->Result<String,String>{
     match action{
