@@ -40,7 +40,10 @@ def ask_agent(text):
                 semantic_failed = True
                 failure('SEMANTIC_DISABLED_UNTIL_RESTART')
         elif action: event('REGEX_MATCH', action=action)
-        if not action or not enabled(): return ''
+        if not action:
+            event('COMMAND_UNMATCHED', text=text)
+            return 'Command not understood.'
+        if not enabled(): return ''
         kind, value = action
         if kind == 'navigate':
             value = re.sub(r'\[[^\]]*\]\((https?://[^)]+)\)', r'\1', value)

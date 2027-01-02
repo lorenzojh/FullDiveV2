@@ -112,12 +112,18 @@ def parse(text):
 def execute(action):
     kind, url = action
 
+    if kind == "navigate":
+        url = re.sub(r"\[[^\]]*\]\((https?://[^)]+)\)", r"\1", url)
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or re.search(r"[\s<>\[\]]",url): return "Invalid URL."
+        except ValueError: return "Invalid URL."
     event("BROWSER_ACTION", action=kind, url=url)
 
     try:
         if kind == "navigate":
             subprocess.run(
-                ["open", "-a", "Google Chrome", url],
+                ["osascript", "-e", 'tell application "Google Chrome"\nactivate\nif (count of windows) is 0 then make new window\nset URL of active tab of front window to ' + __import__("json").dumps(url) + '\nend tell'],
                 check=True,
                 capture_output=True,
                 text=True,

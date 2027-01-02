@@ -12,7 +12,7 @@ def normalize(text):
     text = text.strip().rstrip(".!?")
 
     return re.sub(
-        r"^(?:(?:ok(?:ay)?|hey|please|can you|"
+        r"^(?:(?:ok(?:ay)?|now|then|hey|please|can you|"
         r"could you|would you)[\s,]+)+",
         "", text, flags=re.I
     )
@@ -70,6 +70,13 @@ def parse(text):
     text = normalize(text)
     lower = text.lower()
 
+    text = re.sub(r" (?:on|in) (?:this current|this|the current|the active|the) tab$", "", text, flags=re.I)
+    lower = text.lower()
+    if lower in ("close it", "close this", "close current tab"): return "close_tab", None
+    if re.fullmatch(r"play (?:one of the|the first|a) videos?", lower): return "play_result", None
+    m = re.fullmatch(r"(?:search(?: for)?|look up|find) (.+?) on (google|youtube|wikipedia)", text, re.I)
+    if m:
+        return "navigate", {"google":"https://www.google.com/search?q=", "youtube":"https://www.youtube.com/results?search_query=", "wikipedia":"https://en.wikipedia.org/wiki/Special:Search?search="}[m[2].lower()] + quote_plus(m[1])
     # Resolve search phrases before generic typing and clicking.
     m = re.fullmatch(r"(?:search|look up|find) (?:on )?(google|youtube|wikipedia)(?: for)? (.+)", text, re.I)
     if m:
@@ -333,6 +340,10 @@ def execute(action):
             # Use AppleScript matching rather than splitting comma-containing titles.
             chrome('set matches to {}\nrepeat with i from 1 to count of tabs of front window\nif title of tab i of front window contains TARGET then set end of matches to i\nend repeat\nif count of matches is not 1 then error "Tab missing or ambiguous"\nset active tab index of front window to item 1 of matches'.replace('TARGET',json.dumps(value)))
             response='Switched to matching tab.'
+        elif kind == "play_result":
+            result = javascript("(()=>{if(location.hostname!=='www.youtube.com')return 'unsupported';const a=[...document.querySelectorAll('a#video-title[href*=\"/watch?\"]')].find(e=>e.getClientRects().length);if(!a)return 'missing';a.click();return 'requested'})()")
+            if result != "requested": raise RuntimeError("No visible YouTube result")
+            response = "Opened first visible video result."
         elif kind == 'media':
             result=javascript("(()=>{const v=[...document.querySelectorAll('video,audio')].filter(e=>e.getClientRects().length);if(v.length!==1)return 'ambiguous';const a="+json.dumps(value)+";if(a==='play')v[0].play();else if(a==='pause')v[0].pause();else v[0].muted=a==='mute';return 'requested'})()")
             if result!='requested': raise RuntimeError('Media missing or ambiguous')
