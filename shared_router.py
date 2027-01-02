@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 from urllib.parse import urlsplit
+from shared_desktop import decode as decode_desktop
 
 ROOT = Path(__file__).resolve().parent
 BINARY = ROOT / "crates/full-dive-core/target/release" / (
@@ -88,12 +89,15 @@ def to_mac_action(command):
     raise SharedRouterUnavailable("Unsupported or malformed contract action")
 
 
-def shared_parse(text, binary=BINARY):
+def shared_parse(text, binary=BINARY, include_desktop=False):
     """Return a Mac tuple, None for non-contract/unmatched, or a typed error."""
     if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_INPUT:
         raise SharedRouteError("Command exceeds the local parser input limit.")
     try:
-        result = subprocess.run([str(binary)], input=text, capture_output=True,
+        args = [str(binary)]
+        if include_desktop:
+            args.append("--include-desktop")
+        result = subprocess.run(args, input=text, capture_output=True,
                                 text=True, encoding="utf-8", timeout=TIMEOUT, check=True)
         response = json.loads(result.stdout)
     except (OSError, UnicodeError, subprocess.SubprocessError, ValueError) as error:
@@ -103,6 +107,11 @@ def shared_parse(text, binary=BINARY):
     status = response.get("status")
     if status == "matched" and set(response) == {"status", "command"}:
         return to_mac_action(response["command"])
+    if status == "desktop_matched" and include_desktop and set(response) == {"status", "command"}:
+        try:
+            return decode_desktop(response["command"])
+        except (ValueError, UnicodeError) as error:
+            raise SharedRouterUnavailable("Invalid desktop parser response") from error
     if set(response) != {"status"}:
         raise SharedRouterUnavailable("Invalid parser response")
     if status in ("outside_contract", "unmatched"):
@@ -116,7 +125,10 @@ def parse_runtime(text, legacy_parse):
     if os.environ.get("FULLDIVE_SHARED_ROUTER") != "1":
         return legacy_parse(text)
     try:
-        action = shared_parse(text)
+        if os.environ.get("FULLDIVE_SHARED_DESKTOP") == "1":
+            action = shared_parse(text, include_desktop=True)
+        else:
+            action = shared_parse(text)
     except SharedRouterUnavailable:
         from diagnostics import event
         event("SHARED_ROUTER_UNAVAILABLE")
@@ -124,6 +136,6 @@ def parse_runtime(text, legacy_parse):
         raise SharedRouteError("Shared router is unavailable. Build the local Rust parser or disable shared mode.")
     if action is not None:
         from diagnostics import event
-        event("SHARED_ROUTER_MATCH", action=action[0])
+        event("SHARED_ROUTER_MATCH", action=action[0] if isinstance(action, tuple) else "desktop")
         return action
     return legacy_parse(text)

@@ -21,6 +21,15 @@ def frontmost():
         "bundle": app.bundleIdentifier()
     }
 
+def active_window():
+    if not trusted():
+        raise PermissionError("Accessibility permission required")
+    app = frontmost()
+    root = AX.AXUIElementCreateApplication(app["pid"])
+    window = attribute(root, "AXFocusedWindow")
+    return {"app": app, "window": attribute(window, "AXTitle") if window is not None else None}
+
+
 def inspect():
     if not trusted():
         raise PermissionError(

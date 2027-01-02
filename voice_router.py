@@ -4,6 +4,7 @@ import browser_extended as browser
 from diagnostics import event, failure
 from usage_tracker import enabled
 from shared_router import parse_runtime, SharedRouteError
+from shared_desktop import DesktopRequest, execute as execute_desktop
 
 semantic_failed = False
 last_action = None
@@ -51,6 +52,11 @@ def ask_agent(text):
             # Do not turn arbitrary conversation into a search. Require explicit continuation.
             if not action and time.monotonic()-stamp < 8 and lower.startswith("for ") and prefix == "search for":
                 action = parse_runtime(prefix + " " + text[4:], browser.parse)
+        if isinstance(action, DesktopRequest):
+            # No browser fallback, repeat context, or cloud escalation for desktop requests.
+            pending = last_action = None
+            if not enabled(): return ''
+            return execute_desktop(action)
         if not action and last_action and time.monotonic()-last_time < 30:
             if lower in ('next','previous','go to the previous','go to the next') and last_action[0] in ('select_tab','next_tab','previous_tab','tab_title'):
                 action = ('previous_tab' if 'previous' in lower else 'next_tab',None)
