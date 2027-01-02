@@ -48,3 +48,12 @@ test("restores and closes tabs",async()=>{
  assert.equal(m.operations.at(-1)[0],"restore");
  await m.execute({op:"close_tab"});assert.equal(m.operations.at(-1)[0],"remove");
 });
+
+test("bridge status is read-only and has no tab dependency",async()=>{
+ const m=mock();
+ m.tabs.length=0;
+ const health=await m.execute({op:"bridge_status"});
+ assert.equal(health.protocol,1);
+ assert.equal(health.ready,true);
+ assert.equal(m.operations.length,0);
+});

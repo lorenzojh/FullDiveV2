@@ -1,4 +1,5 @@
-use crate::{bridge, router::{Action, App, encode_query}};
+use crate::{bridge, router::{Action, App}};
+use full_dive_core::{browser_dispatch::{self, BrowserDispatch}, Target};
 use serde_json::{json, Value};
 
 pub fn browser(command: &Value) -> Result<Value,String> { bridge::request(command).map_err(bridge::BridgeError::message) }
@@ -21,6 +22,31 @@ fn navigate(url:&str)->Result<String,String>{
         Err(e)=>Err(e.message()),
     }
 }
+fn execute_browser(dispatch: BrowserDispatch) -> Result<String, String> {
+    match dispatch {
+        BrowserDispatch::Navigate(url) => navigate(&url),
+        BrowserDispatch::Launch(target) => match target {
+            Target::Chrome => imp::launch(&App::Chrome),
+            Target::Brave => imp::launch(&App::Brave),
+            Target::Edge => imp::launch(&App::Edge),
+            Target::Auto | Target::Default => browser_launch("browser_launch", "default"),
+        },
+        BrowserDispatch::NewTab(Target::Auto) => {
+            // Only fall back when unavailable before the request was sent.
+            match bridge::request(&json!({"op":"new_tab"})) {
+                Ok(value) => Ok(display(value)),
+                Err(bridge::BridgeError::Unavailable(e)) => {
+                    crate::debug_log::event("browser_tab", &format!("Bridge unavailable: {e}; trying default browser"));
+                    new_browser_tab("default")
+                }
+                Err(e) => Err(e.message()),
+            }
+        }
+        BrowserDispatch::NewTab(target) => new_browser_tab(browser_dispatch::target_name(target)),
+        BrowserDispatch::Extension(value) => browser(&value).map(display),
+    }
+}
+
 // Local IDs correlate results within this process; never include command payloads.
 static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -51,14 +77,15 @@ pub fn execute(action: &Action) -> full_dive_core::ToolResult {
     crate::debug_log::event("tool", &crate::overlay::summary(action));
     let now = std::time::Instant::now();
     let request_id = format!("{}-{}", std::process::id(), NEXT_REQUEST.fetch_add(1, Ordering::Relaxed));
-    let result = if matches!(action, Action::OpenUrl(_) | Action::WebSearch(_) | Action::Launch(_) |
-        Action::ActiveWindow | Action::ListWindows | Action::InspectDesktop | Action::FocusedElement |
-        Action::InspectActiveWindow | Action::ReadScreen | Action::DesktopClick(_) | Action::DesktopSetText(_) |
-        Action::Browser(_) | Action::ChangeDir(_) | Action::System(_)) {
-        classify_result(request_id, action, execute_inner(action))
-    } else {
-        ToolResult::error(request_id, ResultState::Rejected, "not_platform_action",
-            "Not an executable platform action.".into())
+    let result = match browser_dispatch::from_router(action) {
+        Err(error) => ToolResult::error(request_id, ResultState::Rejected, "invalid_browser_command", error.into()),
+        Ok(Some(dispatch)) => classify_result(request_id, action, execute_browser(dispatch)),
+        Ok(None) if matches!(action, Action::Launch(_) | Action::ActiveWindow | Action::ListWindows |
+            Action::InspectDesktop | Action::FocusedElement | Action::InspectActiveWindow | Action::ReadScreen |
+            Action::DesktopClick(_) | Action::DesktopSetText(_) | Action::Browser(_) | Action::ChangeDir(_) | Action::System(_)) =>
+            classify_result(request_id, action, execute_inner(action)),
+        Ok(None) => ToolResult::error(request_id, ResultState::Rejected, "not_platform_action",
+            "Not an executable platform action.".into()),
     };
     crate::debug_log::event("tool", &format!("request_id={} status={:?} error_code={:?} elapsed_ms={}",
         result.request_id, result.status, result.error_code, now.elapsed().as_millis()));
@@ -103,6 +130,12 @@ mod execution_tests {
         assert_eq!(report.version, full_dive_core::VERSION);
     }
     #[test]
+    fn malformed_browser_action_rejected_before_io() {
+        let result = execute(&Action::Browser(json!({"op":"new_tab","browser":"invalid"})));
+        assert_eq!(result.status, ResultState::Rejected);
+        assert_eq!(result.error_code.as_deref(), Some("invalid_browser_command"));
+    }
+    #[test]
     fn non_platform_action_rejected_without_execution() {
         let result = execute(&Action::Help);
         assert_eq!(result.status, ResultState::Rejected);
@@ -111,8 +144,6 @@ mod execution_tests {
 }
 fn execute_inner(action:&Action)->Result<String,String>{
     match action{
-        Action::OpenUrl(url)=>navigate(url),
-        Action::WebSearch(q)=>navigate(&format!("https://www.google.com/search?q={}",encode_query(q))),
         Action::Launch(a)=>imp::launch(a),
         Action::ActiveWindow=>imp::active_window(),
         Action::ListWindows=>imp::list_windows(),
@@ -123,22 +154,6 @@ fn execute_inner(action:&Action)->Result<String,String>{
         Action::DesktopClick(name)=>desktop("click",name),
         Action::DesktopSetText(text)=>desktop("set_text",text),
         Action::Browser(cmd)=> {
-            if cmd["op"]=="new_tab" {
-                // A named browser must never accidentally use a different connected browser.
-                if let Some(target)=cmd["browser"].as_str(){
-                    return new_browser_tab(target);
-                }
-                // Existing bridge takes priority for unqualified tab commands.
-                // Only fall back when the bridge was unavailable BEFORE sending anything.
-                return match bridge::request(cmd){
-                    Ok(result)=>Ok(display(result)),
-                    Err(bridge::BridgeError::Unavailable(e))=>{
-                        crate::debug_log::event("browser_tab",&format!("Bridge unavailable: {e}; trying default browser"));
-                        new_browser_tab("default")
-                    },
-                    Err(e)=>Err(e.message()),
-                };
-            }
             if cmd["op"]=="copy_url" || cmd["op"]=="copy_selection" {
                 let v=browser(cmd)?;
                 return set_clipboard(v.as_str().ok_or("Expected browser text.")?);

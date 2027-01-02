@@ -56,6 +56,7 @@ async function activate(tab){
 async function execute(command){
   if (!command || typeof command.op !== "string") throw new Error("Invalid browser operation.");
   const op=command.op,v=command.value;
+  if(op==="bridge_status")return {protocol:1,ready:true};
   if (op==="new_window") {await chrome.windows.create({focused:true});return "New browser window opened.";}
   if (op==="navigate") {
     const url=httpUrl(v);

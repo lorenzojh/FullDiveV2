@@ -49,6 +49,24 @@ pub fn request(command:&Value)->Result<Value,BridgeError>{
     if result["ok"].as_bool()==Some(true){Ok(result["result"].clone())}
     else {Err(BridgeError::Failed(result["error"].as_str().unwrap_or("Browser command failed.").to_owned()))}
 }
+/// Explicit, authenticated, read-only diagnostic; never opens or changes a tab.
+pub fn status() -> Value {
+    if let Err(error) = secret() {
+        return json!({"configured":false,"connection":"missing_configuration","detail":error});
+    }
+    status_from_reply(request(&json!({"op":"bridge_status"})))
+}
+fn status_from_reply(reply: Result<Value, BridgeError>) -> Value {
+    match reply {
+        Ok(value) if value == json!({"protocol":1,"ready":true}) =>
+            json!({"configured":true,"connection":"connected","protocol":1}),
+        Ok(_) => json!({"configured":true,"connection":"not_verified","detail":"Unexpected health response. Reload the Full Dive extension."}),
+        Err(BridgeError::Unavailable(_)) =>
+            json!({"configured":true,"connection":"unavailable","detail":"Open Chrome, load the Full Dive extension and click Connect."}),
+        Err(BridgeError::Failed(_)) =>
+            json!({"configured":true,"connection":"not_verified","detail":"Health request failed. Reload the extension and reconnect."}),
+    }
+}
 fn read_frame<R:Read>(r:&mut R)->io::Result<Value>{
     let mut size=[0;4];r.read_exact(&mut size)?;
     let n=u32::from_le_bytes(size) as usize;
@@ -108,6 +126,12 @@ mod tests{
         let data=json!({"id":2,"command":{"op":"type","value":"café"}});
         let mut buf=Vec::new();write_frame(&mut buf,&data).unwrap();
         assert_eq!(read_frame(&mut buf.as_slice()).unwrap(),data);
+    }
+    #[test] fn health_reply_requires_exact_protocol(){
+        assert_eq!(status_from_reply(Ok(json!({"protocol":1,"ready":true})))["connection"],"connected");
+        assert_eq!(status_from_reply(Ok(json!({"protocol":2,"ready":true})))["connection"],"not_verified");
+        assert_eq!(status_from_reply(Err(BridgeError::Unavailable("not connected".into())))["connection"],"unavailable");
+        assert_eq!(status_from_reply(Err(BridgeError::Failed("timeout".into())))["connection"],"not_verified");
     }
     #[test] fn line_roundtrip(){
         let data=json!({"ok":true,"result":"hello"});

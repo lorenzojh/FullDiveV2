@@ -138,3 +138,5 @@ pub mod permission;
 pub mod browser_contract;
 
 mod aliases;
+
+pub mod browser_dispatch;

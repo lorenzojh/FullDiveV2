@@ -348,6 +348,7 @@ fn main(){
                 }
                 return;
             },
+            Some("--browser-status")=>{println!("{}",serde_json::to_string_pretty(&bridge::status()).expect("serializable bridge status"));return;},
             Some("--capabilities")=>{println!("{}",serde_json::to_string_pretty(&platform::capabilities()).expect("serializable capability report"));return;},
             Some("--speech-status")=>{println!("{}",platform::speech_status());return;},
             Some("--speech-compare")=>{

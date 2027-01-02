@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$exe = Join-Path $root 'full-dive-windows.exe'
-if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = Join-Path $root 'target\release\full-dive-windows.exe' }
+$exe = Join-Path $root 'target\release\full-dive-windows.exe'
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = Join-Path $root 'full-dive-windows.exe' }
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build first: cargo build --release' }
 $id = (Get-Content -LiteralPath (Join-Path $root 'windows\extension-id.txt') -Raw).Trim()
 if ($id -notmatch '^[a-p]{32}$') { throw 'Invalid extension ID.' }
@@ -13,6 +13,9 @@ if (!(Test-Path -LiteralPath $keyPath)) {
     $bytes = New-Object byte[] 32
     try { $random.GetBytes($bytes) } finally { $random.Dispose() }
     [IO.File]::WriteAllText($keyPath, ([BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()), [Text.Encoding]::ASCII)
+}
+if (([IO.File]::ReadAllText($keyPath)).Trim() -notmatch '^[0-9a-fA-F]{64}$') {
+    throw 'Existing browser bridge key is invalid. Back it up and remove it before rerunning setup; restart Chrome afterward.'
 }
 $manifestPath = Join-Path $directory 'native-host.json'
 $manifest = @{
