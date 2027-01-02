@@ -1,0 +1,683 @@
+[
+  {
+    "phrase": "scroll back up",
+    "browser": {
+      "op": "scroll",
+      "value": -600
+    }
+  },
+  {
+    "phrase": "move up the page",
+    "browser": {
+      "op": "scroll",
+      "value": -600
+    }
+  },
+  {
+    "phrase": "go higher",
+    "browser": {
+      "op": "scroll",
+      "value": -600
+    }
+  },
+  {
+    "phrase": "scroll upwards",
+    "browser": {
+      "op": "scroll",
+      "value": -600
+    }
+  },
+  {
+    "phrase": "move further up",
+    "browser": {
+      "op": "scroll",
+      "value": -600
+    }
+  },
+  {
+    "phrase": "scroll further down",
+    "browser": {
+      "op": "scroll",
+      "value": 600
+    }
+  },
+  {
+    "phrase": "move down the page",
+    "browser": {
+      "op": "scroll",
+      "value": 600
+    }
+  },
+  {
+    "phrase": "scroll down some more",
+    "browser": {
+      "op": "scroll",
+      "value": 600
+    }
+  },
+  {
+    "phrase": "go lower",
+    "browser": {
+      "op": "scroll",
+      "value": 600
+    }
+  },
+  {
+    "phrase": "scroll downwards",
+    "browser": {
+      "op": "scroll",
+      "value": 600
+    }
+  },
+  {
+    "phrase": "scroll a little down",
+    "browser": {
+      "op": "scroll",
+      "value": 250
+    }
+  },
+  {
+    "phrase": "move down a bit",
+    "browser": {
+      "op": "scroll",
+      "value": 250
+    }
+  },
+  {
+    "phrase": "scroll slightly down",
+    "browser": {
+      "op": "scroll",
+      "value": 250
+    }
+  },
+  {
+    "phrase": "scroll a little up",
+    "browser": {
+      "op": "scroll",
+      "value": -250
+    }
+  },
+  {
+    "phrase": "move up a bit",
+    "browser": {
+      "op": "scroll",
+      "value": -250
+    }
+  },
+  {
+    "phrase": "scroll slightly up",
+    "browser": {
+      "op": "scroll",
+      "value": -250
+    }
+  },
+  {
+    "phrase": "jump to the top",
+    "browser": {
+      "op": "scroll_edge",
+      "value": "top"
+    }
+  },
+  {
+    "phrase": "go to the beginning",
+    "browser": {
+      "op": "scroll_edge",
+      "value": "top"
+    }
+  },
+  {
+    "phrase": "scroll all the way up",
+    "browser": {
+      "op": "scroll_edge",
+      "value": "top"
+    }
+  },
+  {
+    "phrase": "jump to the bottom",
+    "browser": {
+      "op": "scroll_edge",
+      "value": "bottom"
+    }
+  },
+  {
+    "phrase": "go to the end",
+    "browser": {
+      "op": "scroll_edge",
+      "value": "bottom"
+    }
+  },
+  {
+    "phrase": "scroll all the way down",
+    "browser": {
+      "op": "scroll_edge",
+      "value": "bottom"
+    }
+  },
+  {
+    "phrase": "close active tab",
+    "browser": {
+      "op": "close_tab"
+    }
+  },
+  {
+    "phrase": "close the active tab",
+    "browser": {
+      "op": "close_tab"
+    }
+  },
+  {
+    "phrase": "remove this tab",
+    "browser": {
+      "op": "close_tab"
+    }
+  },
+  {
+    "phrase": "get rid of this tab",
+    "browser": {
+      "op": "close_tab"
+    }
+  },
+  {
+    "phrase": "restore tab",
+    "browser": {
+      "op": "restore_tab"
+    }
+  },
+  {
+    "phrase": "undo close tab",
+    "browser": {
+      "op": "restore_tab"
+    }
+  },
+  {
+    "phrase": "bring back the closed tab",
+    "browser": {
+      "op": "restore_tab"
+    }
+  },
+  {
+    "phrase": "reopen closed tab",
+    "browser": {
+      "op": "restore_tab"
+    }
+  },
+  {
+    "phrase": "give me a new tab",
+    "browser": {
+      "op": "new_tab"
+    }
+  },
+  {
+    "phrase": "create a tab",
+    "browser": {
+      "op": "new_tab"
+    }
+  },
+  {
+    "phrase": "start a fresh tab",
+    "browser": {
+      "op": "new_tab"
+    }
+  },
+  {
+    "phrase": "open blank tab",
+    "browser": {
+      "op": "new_tab"
+    }
+  },
+  {
+    "phrase": "tab right",
+    "browser": {
+      "op": "next_tab"
+    }
+  },
+  {
+    "phrase": "move one tab right",
+    "browser": {
+      "op": "next_tab"
+    }
+  },
+  {
+    "phrase": "next browser tab",
+    "browser": {
+      "op": "next_tab"
+    }
+  },
+  {
+    "phrase": "switch right a tab",
+    "browser": {
+      "op": "next_tab"
+    }
+  },
+  {
+    "phrase": "tab left",
+    "browser": {
+      "op": "previous_tab"
+    }
+  },
+  {
+    "phrase": "move one tab left",
+    "browser": {
+      "op": "previous_tab"
+    }
+  },
+  {
+    "phrase": "previous browser tab",
+    "browser": {
+      "op": "previous_tab"
+    }
+  },
+  {
+    "phrase": "switch left a tab",
+    "browser": {
+      "op": "previous_tab"
+    }
+  },
+  {
+    "phrase": "create a window",
+    "browser": {
+      "op": "new_window"
+    }
+  },
+  {
+    "phrase": "open another window",
+    "browser": {
+      "op": "new_window"
+    }
+  },
+  {
+    "phrase": "new browser window",
+    "browser": {
+      "op": "new_window"
+    }
+  },
+  {
+    "phrase": "previous page",
+    "browser": {
+      "op": "back"
+    }
+  },
+  {
+    "phrase": "return to the previous page",
+    "browser": {
+      "op": "back"
+    }
+  },
+  {
+    "phrase": "back a page",
+    "browser": {
+      "op": "back"
+    }
+  },
+  {
+    "phrase": "go to the last page",
+    "browser": {
+      "op": "back"
+    }
+  },
+  {
+    "phrase": "next page in history",
+    "browser": {
+      "op": "forward"
+    }
+  },
+  {
+    "phrase": "forward a page",
+    "browser": {
+      "op": "forward"
+    }
+  },
+  {
+    "phrase": "go forward in history",
+    "browser": {
+      "op": "forward"
+    }
+  },
+  {
+    "phrase": "refresh the website",
+    "browser": {
+      "op": "reload"
+    }
+  },
+  {
+    "phrase": "reload current page",
+    "browser": {
+      "op": "reload"
+    }
+  },
+  {
+    "phrase": "refresh current tab",
+    "browser": {
+      "op": "reload"
+    }
+  },
+  {
+    "phrase": "reload this website",
+    "browser": {
+      "op": "reload"
+    }
+  },
+  {
+    "phrase": "increase zoom",
+    "browser": {
+      "op": "zoom",
+      "value": 1
+    }
+  },
+  {
+    "phrase": "make the page bigger",
+    "browser": {
+      "op": "zoom",
+      "value": 1
+    }
+  },
+  {
+    "phrase": "enlarge the page",
+    "browser": {
+      "op": "zoom",
+      "value": 1
+    }
+  },
+  {
+    "phrase": "zoom in a lot",
+    "browser": {
+      "op": "zoom",
+      "value": 1
+    }
+  },
+  {
+    "phrase": "decrease zoom",
+    "browser": {
+      "op": "zoom",
+      "value": -1
+    }
+  },
+  {
+    "phrase": "make the page smaller",
+    "browser": {
+      "op": "zoom",
+      "value": -1
+    }
+  },
+  {
+    "phrase": "shrink the page",
+    "browser": {
+      "op": "zoom",
+      "value": -1
+    }
+  },
+  {
+    "phrase": "zoom out a lot",
+    "browser": {
+      "op": "zoom",
+      "value": -1
+    }
+  },
+  {
+    "phrase": "restore normal zoom",
+    "browser": {
+      "op": "zoom",
+      "value": 0
+    }
+  },
+  {
+    "phrase": "reset page size",
+    "browser": {
+      "op": "zoom",
+      "value": 0
+    }
+  },
+  {
+    "phrase": "actual size",
+    "browser": {
+      "op": "zoom",
+      "value": 0
+    }
+  },
+  {
+    "phrase": "resume playback",
+    "browser": {
+      "op": "media",
+      "value": "play"
+    }
+  },
+  {
+    "phrase": "start playback",
+    "browser": {
+      "op": "media",
+      "value": "play"
+    }
+  },
+  {
+    "phrase": "play visible media",
+    "browser": {
+      "op": "media",
+      "value": "play"
+    }
+  },
+  {
+    "phrase": "continue the video",
+    "browser": {
+      "op": "media",
+      "value": "play"
+    }
+  },
+  {
+    "phrase": "pause playback",
+    "browser": {
+      "op": "media",
+      "value": "pause"
+    }
+  },
+  {
+    "phrase": "pause the audio",
+    "browser": {
+      "op": "media",
+      "value": "pause"
+    }
+  },
+  {
+    "phrase": "stop playback",
+    "browser": {
+      "op": "media",
+      "value": "pause"
+    }
+  },
+  {
+    "phrase": "pause the media",
+    "browser": {
+      "op": "media",
+      "value": "pause"
+    }
+  },
+  {
+    "phrase": "mute audio",
+    "browser": {
+      "op": "media",
+      "value": "mute"
+    }
+  },
+  {
+    "phrase": "mute media",
+    "browser": {
+      "op": "media",
+      "value": "mute"
+    }
+  },
+  {
+    "phrase": "silence the video",
+    "browser": {
+      "op": "media",
+      "value": "mute"
+    }
+  },
+  {
+    "phrase": "unmute audio",
+    "browser": {
+      "op": "media",
+      "value": "unmute"
+    }
+  },
+  {
+    "phrase": "unmute media",
+    "browser": {
+      "op": "media",
+      "value": "unmute"
+    }
+  },
+  {
+    "phrase": "restore video sound",
+    "browser": {
+      "op": "media",
+      "value": "unmute"
+    }
+  },
+  {
+    "phrase": "play the first video",
+    "browser": {
+      "op": "play_result"
+    }
+  },
+  {
+    "phrase": "open the first video",
+    "browser": {
+      "op": "play_result"
+    }
+  },
+  {
+    "phrase": "play a visible video",
+    "browser": {
+      "op": "play_result"
+    }
+  },
+  {
+    "phrase": "list tab",
+    "browser": {
+      "op": "list_tabs"
+    }
+  },
+  {
+    "phrase": "show open tabs",
+    "browser": {
+      "op": "list_tabs"
+    }
+  },
+  {
+    "phrase": "tell me my tabs",
+    "browser": {
+      "op": "list_tabs"
+    }
+  },
+  {
+    "phrase": "which tabs are open",
+    "browser": {
+      "op": "list_tabs"
+    }
+  },
+  {
+    "phrase": "what page is this",
+    "browser": {
+      "op": "page_info"
+    }
+  },
+  {
+    "phrase": "tell me the page title",
+    "browser": {
+      "op": "page_info"
+    }
+  },
+  {
+    "phrase": "which website is this",
+    "browser": {
+      "op": "page_info"
+    }
+  },
+  {
+    "phrase": "read the current page",
+    "browser": {
+      "op": "read_page"
+    }
+  },
+  {
+    "phrase": "read this website",
+    "browser": {
+      "op": "read_page"
+    }
+  },
+  {
+    "phrase": "read page text",
+    "browser": {
+      "op": "read_page"
+    }
+  },
+  {
+    "phrase": "hit return",
+    "browser": {
+      "op": "key",
+      "value": "Enter"
+    }
+  },
+  {
+    "phrase": "press return key",
+    "browser": {
+      "op": "key",
+      "value": "Enter"
+    }
+  },
+  {
+    "phrase": "hit enter key",
+    "browser": {
+      "op": "key",
+      "value": "Enter"
+    }
+  },
+  {
+    "phrase": "press escape key",
+    "browser": {
+      "op": "key",
+      "value": "Escape"
+    }
+  },
+  {
+    "phrase": "hit escape",
+    "browser": {
+      "op": "key",
+      "value": "Escape"
+    }
+  },
+  {
+    "phrase": "escape key",
+    "browser": {
+      "op": "key",
+      "value": "Escape"
+    }
+  },
+  {
+    "phrase": "keep scrolling down",
+    "browser": {
+      "op": "scroll",
+      "value": 600
+    }
+  },
+  {
+    "phrase": "continue scrolling down",
+    "browser": {
+      "op": "scroll",
+      "value": 600
+    }
+  },
+  {
+    "phrase": "keep scrolling up",
+    "browser": {
+      "op": "scroll",
+      "value": -600
+    }
+  },
+  {
+    "phrase": "continue scrolling up",
+    "browser": {
+      "op": "scroll",
+      "value": -600
+    }
+  }
+]

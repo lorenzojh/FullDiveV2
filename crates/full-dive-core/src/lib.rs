@@ -134,3 +134,7 @@ pub mod context;
 pub mod execution;
 
 pub mod permission;
+
+pub mod browser_contract;
+
+mod aliases;

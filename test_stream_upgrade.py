@@ -9,6 +9,6 @@ class StreamingUpgradeTests(unittest.TestCase):
     def test_url_boundary(self):
         with patch.object(c.subprocess,'run') as run:
             c.execute(('navigate','[https://youtube.com](https://youtube.com)'))
-            self.assertIn('https://youtube.com',run.call_args.args[0][-1]); self.assertNotIn('[https',run.call_args.args[0][-1])
+            self.assertIn('https://youtube.com',run.call_args[0][0][-1]); self.assertNotIn('[https',run.call_args[0][0][-1])
             run.reset_mock(); c.execute(('navigate','javascript:alert(1)')); run.assert_not_called()
 if __name__=='__main__': unittest.main()

@@ -17,7 +17,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(v.ask_agent('Open'),'What should I open?')
     def test_dom(self):
         with patch.object(b,'javascript',return_value='requested') as js:
-            self.assertIn('Opened',b.execute(('play_result',None)));self.assertIn('getBoundingClientRect',js.call_args.args[0])
+            self.assertIn('Opened',b.execute(('play_result',None)));self.assertIn('getBoundingClientRect',js.call_args[0][0])
         with patch.object(b,'chrome') as chrome:
             b.execute(('close_window',None));chrome.assert_called_once_with('close front window')
 if __name__=='__main__':unittest.main()

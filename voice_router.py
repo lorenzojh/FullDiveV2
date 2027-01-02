@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 import browser_extended as browser
 from diagnostics import event, failure
 from usage_tracker import enabled
+from shared_router import parse_runtime, SharedRouteError
 
 semantic_failed = False
 last_action = None
@@ -41,15 +42,15 @@ def ask_agent(text):
         pending = ('open' if lower.startswith('open') else 'search for', time.monotonic())
         return 'What should I open?' if pending[0] == 'open' else 'Search for what?'
     try:
-        action = browser.parse(text)
+        action = parse_runtime(text, browser.parse)
         if pending:
             (prefix, stamp), pending = pending, None
             if not action and time.monotonic()-stamp < 5 and prefix == 'open' and re.fullmatch(r'google|twitter|youtube|github|gmail|facebook|instagram|wikipedia|wiki|chatgpt|yahoo|chrome|amazon|netflix',lower):
-                action = browser.parse('open '+text)
+                action = parse_runtime('open '+text, browser.parse)
                 if action: event('SPEECH_FRAGMENT_JOINED',prefix='open')
             # Do not turn arbitrary conversation into a search. Require explicit continuation.
             if not action and time.monotonic()-stamp < 8 and lower.startswith("for ") and prefix == "search for":
-                action = browser.parse(prefix + " " + text[4:])
+                action = parse_runtime(prefix + " " + text[4:], browser.parse)
         if not action and last_action and time.monotonic()-last_time < 30:
             if lower in ('next','previous','go to the previous','go to the next') and last_action[0] in ('select_tab','next_tab','previous_tab','tab_title'):
                 action = ('previous_tab' if 'previous' in lower else 'next_tab',None)
@@ -89,5 +90,8 @@ def ask_agent(text):
         response = browser.execute((kind,value))
         if not response.startswith(("I couldn't", 'Chrome could not', 'Enable Accessibility')): last_action = (kind,value); last_time = time.monotonic()
         return response
+    except SharedRouteError as error:
+        pending = last_action = None
+        return str(error)
     except Exception:
         failure('COMMAND_FAILED'); return 'Command failed.'

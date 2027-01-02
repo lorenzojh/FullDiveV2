@@ -136,6 +136,7 @@ pub fn route(raw:&str)->Result<Action,String>{
         }
     }
     match f {
+        "open wiki"|"open up wiki"=>return Ok(Action::OpenUrl("https://en.wikipedia.org/".into())),
         "help"|""=>return Ok(Action::Help), "quit"|"exit"=>return Ok(Action::Quit),
         "hello"|"hear me"|"can you hear me"=>return Ok(Action::Say("Listening.")),
         "cancel"|"never mind"|"cancel the command"|"cancel command"|"discard the command"|"stop talking"|"be quiet"=>return Ok(Action::Cancel),
@@ -192,6 +193,7 @@ pub fn route(raw:&str)->Result<Action,String>{
         _=>{}
     }
     if fixed=="?" { return Ok(Action::Help); }
+    if let Some(action)=crate::aliases::parse(f) { return Ok(action); }
     // Only explicit bounded modifiers are accepted, never commands appended to a scroll.
     for (prefix,sign) in [("scroll down",1),("go down",1),("scroll up",-1),("go up",-1)] {
         if f==prefix { return Ok(with("scroll",sign*600)); }
