@@ -3,6 +3,8 @@ from unittest.mock import patch
 import browser_extended as b
 import voice_router as v
 from intent_rules import ALIASES
+from offline_checks import setUpModule
+
 class Tests(unittest.TestCase):
     def test_aliases(self):
         self.assertGreaterEqual(len(ALIASES),100)

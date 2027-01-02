@@ -1,5 +1,7 @@
-import re, time
-from urllib.parse import urlsplit
+import os, re, time
+import webpage_awareness as page
+from local_browser_rules import contextual_search
+from urllib.parse import parse_qs, urlsplit
 import browser_extended as browser
 from diagnostics import event, failure
 from usage_tracker import enabled
@@ -11,6 +13,7 @@ last_time = 0
 api_pending = None
 
 def reset():
+    page.reset()
     global last_action, pending, api_pending
     last_action = pending = api_pending = None
 
@@ -18,13 +21,17 @@ def ask_agent(text):
     global semantic_failed, last_action, pending, last_time, api_pending
     text = browser.normalize(text)
     event('SPEECH_TRANSCRIBED', text=text)
-    if not enabled(): return ''
-    if re.search(r"\b(?:don't|do not|never|not gonna)\b", text, re.I): return ''
+    if not enabled():
+        reset()
+        return ''
+    if re.search(r"\b(?:don['’]t|do not|never|not gonna)\b", text, re.I):
+        pending = api_pending = None
+        return ''
     lower = text.lower()
     if api_pending:
         payload, stamp = api_pending
         api_pending = None
-        if lower == 'approve api request' and time.monotonic()-stamp < 20:
+        if lower == 'approve api request' and time.monotonic()-stamp < 20 and os.getenv('FULLDIVE_CLOUD') == '1':
             from cloud_intent import execute
             if not enabled(): return ''
             action = execute(payload)
@@ -41,6 +48,14 @@ def ask_agent(text):
         pending = ('open' if lower.startswith('open') else 'search for', time.monotonic())
         return 'What should I open?' if pending[0] == 'open' else 'Search for what?'
     try:
+        target = page.parse(text)
+        if target:
+            pending = None
+            if not enabled(): return ''
+            event('PAGE_REQUEST', operation=target['op'], tokens=0)
+            reply = page.execute(target, browser.javascript)
+            event('PAGE_RESULT', response=reply, tokens=0)
+            return reply
         action = browser.parse(text)
         if pending:
             (prefix, stamp), pending = pending, None
@@ -49,7 +64,18 @@ def ask_agent(text):
                 if action: event('SPEECH_FRAGMENT_JOINED',prefix='open')
             # Do not turn arbitrary conversation into a search. Require explicit continuation.
             if not action and time.monotonic()-stamp < 8 and lower.startswith("for ") and prefix == "search for":
-                action = browser.parse(prefix + " " + text[4:])
+                text = prefix + " " + text[4:]
+                action = browser.parse(text)
+        # Only bare searches inherit the live provider. Explicit destinations win.
+        query = re.fullmatch(r'(?:search for|look up) (.+)', text, re.I)
+        if query and action and action[0] == 'navigate' and action[1].startswith('https://www.google.com/search?') and not re.search(
+                r' (?:on|in) (?:google|youtube|you tube|wikipedia)(?:[.](?:com|org))?(?: (?:on|in) .*tab)?$', text, re.I):
+            terms = parse_qs(urlsplit(action[1]).query)['q'][0]
+            try:
+                tab_url = browser.chrome('get URL of active tab of front window')
+            except (OSError, RuntimeError, TimeoutError):
+                return "I couldn't check the current tab. Name the search website."
+            action = ('navigate', contextual_search(tab_url, terms))
         if not action and last_action and time.monotonic()-last_time < 30:
             if lower in ('next','previous','go to the previous','go to the next') and last_action[0] in ('select_tab','next_tab','previous_tab','tab_title'):
                 action = ('previous_tab' if 'previous' in lower else 'next_tab',None)
@@ -76,7 +102,7 @@ def ask_agent(text):
                 payload, estimate = request
                 api_pending = (payload, time.monotonic())
                 event('API_APPROVAL_REQUIRED', estimated_tokens=estimate, threshold=100)
-                return 'API request may exceed 100 total tokens. Say approve API request to continue, or cancel.' 
+                return f'Estimated {estimate} tokens, above 100. Say approve API request to continue, or cancel.'
         if not action:
             event('COMMAND_UNMATCHED', text=text)
             return 'Command not understood.'

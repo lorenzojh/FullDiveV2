@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import patch
 import voice_router as router
 import browser_extended as browser
+from offline_checks import setUpModule
+
 class UpgradeTests(unittest.TestCase):
     def test_phrases(self):
         for phrase, expected in [('Search on Google birds', ('navigate','https://www.google.com/search?q=birds')),('Enter into the search bar birds',('type_search','birds')),('Open up Google',('navigate','https://google.com')),('pause it',('media','pause')),('keep scrolling',('scroll',600))]:

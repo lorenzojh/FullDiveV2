@@ -1,0 +1,19 @@
+[
+  ["Open Wikipedia and search for solar system", ["navigate", "https://en.wikipedia.org/wiki/Special:Search?search=solar+system"]],
+  ["Scroll down", ["scroll", 600]],
+  ["Scroll up", ["scroll", -600]],
+  ["Zoom in", ["zoom_in", null]],
+  ["Increase zoom again", ["zoom_in", null]],
+  ["Reset zoom", ["zoom_reset", null]],
+  ["Open a new browser tab", ["new_tab", null]],
+  ["Press command L", ["key", "command+l"]],
+  ["Type example.com", ["type", "example.com"]],
+  ["Press Enter", ["enter", null]],
+  ["Press command F", ["key", "command+f"]],
+  ["Type example", ["type", "example"]],
+  ["Press Escape", ["escape", null]],
+  ["Switch to the previous tab", ["previous_tab", null]],
+  ["Switch to the next tab", ["next_tab", null]],
+  ["Close this tab", ["close_tab", null]],
+  ["Press command shift T", ["key", "command+shift+t"]]
+]

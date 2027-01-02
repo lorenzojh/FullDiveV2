@@ -4,6 +4,7 @@ import time
 import subprocess
 from urllib.parse import quote_plus
 from diagnostics import event, failure
+import local_browser_rules as local_rules
 from browser_commands import parse as previous_parse
 from browser_commands import execute as previous_execute
 
@@ -12,7 +13,7 @@ def normalize(text):
     text = text.strip().rstrip(".!?")
 
     return re.sub(
-        r"^(?:(?:ok(?:ay)?|now|then|hey|please|can you|"
+        r"^(?:(?:ok(?:ay)?|yeah|now|then|hey|please|can you|"
         r"could you|would you)[\s,]+)+",
         "", text, flags=re.I
     )
@@ -69,29 +70,25 @@ def javascript(code):
 def parse(text):
     text = normalize(text)
     lower = text.lower()
+    direct = local_rules.parse(text)
+    if direct: return direct
+    from browser_shortcuts import parse as shortcut_parse
+    shortcut = shortcut_parse(text)
+    if shortcut: return shortcut
     if re.fullmatch(r"(?:press|hit|click|tap) (?:the )?(?:enter|return)(?: key)?", lower): return "enter", None
     if lower in ("open wiki", "open up wiki"): return "navigate", "https://en.wikipedia.org/"
     if lower in ("keep scrolling down", "continue scrolling down"): return "scroll", 600
     if lower in ("keep scrolling up", "continue scrolling up"): return "scroll", -600
-    m = re.fullmatch(r"open(?: up)? (google|youtube|wikipedia) and search(?: for)? (.+)", text, re.I)
-    if m:
-        return "navigate", {"google":"https://www.google.com/search?q=", "youtube":"https://www.youtube.com/results?search_query=", "wikipedia":"https://en.wikipedia.org/wiki/Special:Search?search="}[m[1].lower()] + quote_plus(m[2])
     from intent_rules import parse as alias_parse
     alias = alias_parse(lower)
     if alias: return alias
 
     text = re.sub(r" (?:on|in) (?:this current|this|the current|the active|the) tab$", "", text, flags=re.I)
     lower = text.lower()
-    if lower in ("close it", "close this", "close current tab"): return "close_tab", None
+    shortcut = shortcut_parse(text)
+    if shortcut: return shortcut
+    if lower in ("close it", "close this", "close the current tab", "close current tab"): return "close_tab", None
     if re.fullmatch(r"play (?:one of the|the first|a) videos?", lower): return "play_result", None
-    m = re.fullmatch(r"(?:search(?: for)?|look up|find) (.+?) on (google|youtube|wikipedia)", text, re.I)
-    if m:
-        return "navigate", {"google":"https://www.google.com/search?q=", "youtube":"https://www.youtube.com/results?search_query=", "wikipedia":"https://en.wikipedia.org/wiki/Special:Search?search="}[m[2].lower()] + quote_plus(m[1])
-    # Resolve search phrases before generic typing and clicking.
-    m = re.fullmatch(r"(?:search|look up|find) (?:on )?(google|youtube|wikipedia)(?: for)? (.+)", text, re.I)
-    if m:
-        base = {"google":"https://www.google.com/search?q=", "youtube":"https://www.youtube.com/results?search_query=", "wikipedia":"https://en.wikipedia.org/wiki/Special:Search?search="}[m[1].lower()]
-        return "navigate", base + quote_plus(m[2])
     m = re.fullmatch(r"(?:type|enter|put) (?:into |in )?(?:the )?(?:google )?search (?:bar|box|field) (.+)", text, re.I)
     if not m:
         m = re.fullmatch(r"(?:type|enter|put) (.+?) (?:into|in) (?:the )?(?:google )?search (?:bar|box|field)", text, re.I)
@@ -99,8 +96,6 @@ def parse(text):
     m = re.fullmatch(r"(?:look up|search for|find me|show me results for) (.+)", text, re.I)
     if m and not re.search(r" on (?:youtube|wikipedia|google)$", m[1], re.I):
         return "navigate", "https://www.google.com/search?q=" + quote_plus(m[1])
-    m = re.fullmatch(r"(?:search|look up) (.+) on (google|youtube)", text, re.I)
-    if m: return "navigate", ("https://www.google.com/search?q=" if m[2].lower()=="google" else "https://www.youtube.com/results?search_query=") + quote_plus(m[1])
     if lower in ("a little further", "further down", "keep scrolling", "scroll some more"): return "scroll", 600
     if lower in ("a little higher", "further up"): return "scroll", -600
     if lower in ("stop the video", "stop playing", "pause it"): return "media", "pause"
@@ -340,6 +335,20 @@ def execute(action):
         ):
             return previous_execute(action)
 
+        elif kind == 'clarify_zoom':
+            return "I couldn't set a zoom limit. Say zoom in or zoom out for one step."
+        elif kind == 'shortcut_invalid':
+            event("SHORTCUT_REJECTED", tokens=0)
+            return "I couldn't complete that shortcut."
+        elif kind == 'key':
+            from browser_shortcuts import chord
+            try:
+                code, modifiers = chord(value)
+            except ValueError:
+                event('SHORTCUT_REJECTED', tokens=0)
+                return "I couldn't complete that shortcut."
+            keyboard(code, modifiers)
+            response = 'Shortcut sent.'
         elif kind in ('paste','select_all','find','new_window','copy_selection'):
             keyboard({'paste':9,'select_all':0,'find':3,'new_window':45,'copy_selection':8}[kind], 'command down')
             response = 'Shortcut sent.'
@@ -353,11 +362,37 @@ def execute(action):
             chrome('set matches to {}\nrepeat with i from 1 to count of tabs of front window\nif title of tab i of front window contains TARGET then set end of matches to i\nend repeat\nif count of matches is not 1 then error "Tab missing or ambiguous"\nset active tab index of front window to item 1 of matches'.replace('TARGET',json.dumps(value)))
             response='Switched to matching tab.'
         elif kind == "play_result":
-            result = javascript("(()=>{"+VISIBLE_JS+"if(!/(^|\\.)youtube\\.com$/.test(location.hostname))return 'unsupported';const a=[...document.querySelectorAll('a[href*=\"/watch?\"],a[href*=\"/shorts/\"]')].find(visible);if(!a)return 'missing';a.click();return 'requested'})()")
-            if result != "requested": raise RuntimeError("No visible YouTube result")
-            response = "Opened first visible video result."
+            rank = 1 if value is None else value
+            if type(rank) is not int or not 1 <= rank <= 9:
+                raise ValueError("Invalid result number")
+            result = javascript("(()=>{"+VISIBLE_JS+
+                "if(!/(^|\\.)youtube\\.com$/.test(location.hostname))return 'unsupported';"
+                "const seen=new Set(),links=[];for(const a of document.querySelectorAll('a[href*=\"/watch?\"],a[href*=\"/shorts/\"]')){"
+                "if(!visible(a))continue;const u=new URL(a.href);if(u.origin!==location.origin)continue;"
+                "const id=u.searchParams.get('v')||u.pathname;if(!id||seen.has(id))continue;seen.add(id);links.push(a);}"
+                "const a=links["+str(rank-1)+"];if(!a)return 'missing';a.click();return 'requested'})()")
+            if result != "requested": raise RuntimeError("No matching visible YouTube result")
+            response = f"Opened visible video result {rank}."
+        elif kind == 'media' and value == 'next_video':
+            result = javascript("(()=>{" + VISIBLE_JS +
+                "if(!/(^|[.])youtube[.]com$/.test(location.hostname)||location.pathname!='/watch')return 'unsupported';"
+                "const buttons=[...document.querySelectorAll('#movie_player .ytp-next-button')]"
+                ".filter(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true');"
+                "if(buttons.length!==1)return 'missing';buttons[0].click();return 'requested'})()")
+            if result != 'requested':
+                return "I couldn't find a unique YouTube next button."
+            response = 'Requested the next video.'
         elif kind == 'media':
-            result=javascript("(()=>{const v=[...document.querySelectorAll('video,audio')].filter(e=>e.getClientRects().length);if(v.length!==1)return 'ambiguous';const a="+json.dumps(value)+";if(a==='play')v[0].play();else if(a==='pause')v[0].pause();else v[0].muted=a==='mute';return 'requested'})()")
+            if value not in {'play','pause','mute','unmute','volume_up','volume_down','seek_forward','seek_back'}:
+                raise ValueError("Unsupported media action")
+            result=javascript("(()=>{"+VISIBLE_JS+
+                "const v=[...document.querySelectorAll('video,audio')].filter(visible);if(v.length!==1)return 'ambiguous';"
+                "const e=v[0],a="+json.dumps(value)+";"
+                "if(a==='play')e.play().catch(()=>{});else if(a==='pause')e.pause();"
+                "else if(a==='mute'||a==='unmute')e.muted=a==='mute';"
+                "else if(a==='volume_up'||a==='volume_down')e.volume=Math.min(1,Math.max(0,e.volume+(a==='volume_up'?0.1:-0.1)));"
+                "else if(a==='seek_forward'||a==='seek_back'){if(!Number.isFinite(e.duration))return 'unsupported';e.currentTime=Math.min(e.duration,Math.max(0,e.currentTime+(a==='seek_forward'?10:-10)));}"
+                "return 'requested'})()")
             if result!='requested': raise RuntimeError('Media missing or ambiguous')
             response='Media action requested.'
         elif kind == 'site_search':
@@ -509,7 +544,12 @@ set active tab index of front window to {value}
             + 'input[name="search_query"],'
             + 'input[role="searchbox"],input[aria-label*="search" i],input[placeholder*="search" i]'
         )
-    ).filter(e => e.getClientRects().length && !e.disabled);
+    ).filter(e => {
+        const r = e.getBoundingClientRect();
+        return !e.disabled && !e.readOnly && r.width > 0 && r.height > 0 &&
+            r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth &&
+            getComputedStyle(e).visibility !== 'hidden';
+    });
 
     const focused = fields.includes(document.activeElement) ? document.activeElement : null;
     if (!focused && fields.length !== 1)

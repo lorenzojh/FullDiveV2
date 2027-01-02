@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import patch
 import browser_extended as b
 import browser_commands as c
+from offline_checks import setUpModule
+
 class StreamingUpgradeTests(unittest.TestCase):
     def test_commands(self):
         for phrase, expected in [('Close it',('close_tab',None)),('Now open up YouTube',('navigate','https://youtube.com')),('Now search for Cardi B on YouTube on this tab',('navigate','https://www.youtube.com/results?search_query=Cardi+B')),('Play one of the videos on this current tab',('play_result',None))]:

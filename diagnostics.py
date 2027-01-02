@@ -14,7 +14,8 @@ if not logger.handlers:
     handler = RotatingFileHandler(
         LOG,
         maxBytes=5_000_000,
-        backupCount=3
+        backupCount=3,
+        delay=True
     )
 
     handler.setFormatter(logging.Formatter(
