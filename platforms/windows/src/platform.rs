@@ -13,12 +13,14 @@ fn new_browser_tab(target:&str)->Result<String,String>{
     browser_launch("browser_new_tab",target)
 }
 fn navigate(url:&str)->Result<String,String>{
-    crate::debug_log::event("navigate","Trying Chrome bridge");
+    crate::debug_log::event("navigate","Trying selected browser bridge");
     crate::debug_log::detail("navigate_target",url);
     match bridge::request(&json!({"op":"navigate","value":url})){
         Ok(v)=>Ok(display(v)),
         // Fallback only if not connected, never after a possibly completed action.
-        Err(bridge::BridgeError::Unavailable(e))=>{crate::debug_log::event("navigate",&format!("Bridge unavailable: {e}; using Windows default browser"));imp::open(url)},
+        Err(bridge::BridgeError::Unavailable(e)) if bridge::selection()==bridge::Selection::Auto=>{
+            crate::debug_log::event("navigate",&format!("Bridge unavailable: {e}; using Windows default browser"));imp::open(url)
+        },
         Err(e)=>Err(e.message()),
     }
 }
@@ -31,18 +33,29 @@ fn execute_browser(dispatch: BrowserDispatch) -> Result<String, String> {
             Target::Edge => imp::launch(&App::Edge),
             Target::Auto | Target::Default => browser_launch("browser_launch", "default"),
         },
-        BrowserDispatch::NewTab(Target::Auto) => {
-            // Only fall back when unavailable before the request was sent.
-            match bridge::request(&json!({"op":"new_tab"})) {
+        BrowserDispatch::NewTab(Target::Default) => new_browser_tab("default"),
+        BrowserDispatch::NewTab(target) => {
+            let (browser, fallback) = match target {
+                Target::Auto => match bridge::selection() {
+                    bridge::Selection::Auto => (bridge::Browser::Chrome, "default"),
+                    bridge::Selection::Explicit(browser) => (browser, browser.name()),
+                },
+                Target::Chrome => (bridge::Browser::Chrome, "chrome"),
+                Target::Brave => (bridge::Browser::Brave, "brave"),
+                Target::Edge => (bridge::Browser::Edge, "edge"),
+                Target::Default => unreachable!(),
+            };
+            // A named target never crosses to another browser. Only fallback
+            // after the selected bridge was unavailable BEFORE sending anything.
+            match bridge::request_for(browser,&json!({"op":"new_tab"})) {
                 Ok(value) => Ok(display(value)),
                 Err(bridge::BridgeError::Unavailable(e)) => {
-                    crate::debug_log::event("browser_tab", &format!("Bridge unavailable: {e}; trying default browser"));
-                    new_browser_tab("default")
+                    crate::debug_log::event("browser_tab", &format!("Bridge unavailable: {e}; local launch of {fallback}"));
+                    new_browser_tab(fallback)
                 }
                 Err(e) => Err(e.message()),
             }
         }
-        BrowserDispatch::NewTab(target) => new_browser_tab(browser_dispatch::target_name(target)),
         BrowserDispatch::Extension(value) => browser(&value).map(display),
     }
 }

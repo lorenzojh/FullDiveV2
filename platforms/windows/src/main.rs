@@ -138,6 +138,22 @@ impl Session {
     fn handle_inner(&mut self,input:&str,dry:bool,interactive:bool)->(bool,bool){
         self.status("routing","Matching local command rules");
         let lower=input.to_ascii_lowercase();
+        if let Some(name)=lower.strip_prefix("use browser "){
+            let Some(selected)=bridge::Selection::parse(name.trim()) else {
+                self.status("error","Use browser auto, chrome, brave or edge.");
+                return (true,false);
+            };
+            if dry{
+                self.status("result","Dry run: browser selection unchanged.");
+                return (true,true);
+            }
+            bridge::select(selected);
+            self.context.clear();
+            self.remote_task=None;
+            self.status("browser_selected",selected.name());
+            self.respond(&format!("Browser selection: {}. Earlier AI task cleared.",selected.name()));
+            return (true,true);
+        }
         if lower=="ai status"{self.respond(&planner::configuration());return (true,true);}
         if lower=="ai reset"||lower=="reject action"{
             self.remote_task=None;self.respond("Remote proposal and task cleared. Nothing executed.");return (true,true);
@@ -192,7 +208,7 @@ impl Session {
             return None;
         }
         let lower=input.trim().trim_end_matches(['.','!','?']).trim().to_ascii_lowercase();
-        if lower.starts_with("ask ai") || lower.starts_with("ai ") ||
+        if lower.starts_with("use browser ") || lower.starts_with("ask ai") || lower.starts_with("ai ") ||
             matches!(lower.as_str(),"run"|"approve action"|"reject action") {
             return None;
         }
@@ -298,6 +314,14 @@ fn main(){
     let mut args:Vec<String>=std::env::args().skip(1).collect();
     let mut verbose=std::env::var("FULL_DIVE_DEBUG").as_deref()==Ok("1");
     if args.first().map(String::as_str)==Some("--debug"){verbose=true;args.remove(0);}
+    if args.first().map(String::as_str)==Some("--browser"){
+        let Some(selected)=args.get(1).and_then(|name|bridge::Selection::parse(name)) else {
+            eprintln!("Use --browser auto|chrome|brave|edge before other options.");
+            std::process::exit(2);
+        };
+        bridge::select(selected);
+        args.drain(..2);
+    }
     if args.first().map(String::as_str)==Some("--overlay") && args.get(1).map(String::as_str)==Some("--debug"){verbose=true;args.remove(1);}
     debug_log::init(verbose);
     // Chrome invokes this same executable with its extension origin as argv[1].
@@ -457,6 +481,7 @@ mod tests{
         let mut s=Session::default();
         assert!(s.automatic_candidate("open notepad").is_some());
         assert!(s.automatic_candidate("ask ai open notepad").is_none());
+        assert!(s.automatic_candidate("use browser brave").is_none());
         assert!(s.automatic_candidate("open powershell").is_none());
         assert!(s.automatic_candidate("run the command").is_none());
         s.context.prompt(Pending::Open);

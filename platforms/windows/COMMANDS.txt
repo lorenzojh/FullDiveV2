@@ -68,3 +68,7 @@ OPTIONAL OPENROUTER (configure locally with start-ai.ps1)
   approve action                      run one validated, reviewed action
   reject action / ai reset            discard the task and pending action
   ai continue                         explicitly share the approved tool result and plan next step
+
+BROWSER SELECTION (session-local; type and Run)
+  use browser auto | chrome | brave | edge
+  CLI: --browser brave --browser-status

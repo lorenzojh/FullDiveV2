@@ -325,6 +325,12 @@ struct Ui{
     tx:Sender<Request>,rx:Receiver<Event>,last_heartbeat:std::time::Instant,
 }
 thread_local!{static UI:RefCell<Option<Ui>>=RefCell::new(None);}
+fn browser_label()->String{
+    match crate::bridge::selection(){
+        crate::bridge::Selection::Auto=>"Local: auto (Chrome)".into(),
+        crate::bridge::Selection::Explicit(browser)=>format!("Local: {}",browser.name()),
+    }
+}
 impl Ui{
     fn talk_label(&self)->&'static str {
         if self.mode==ExecutionMode::Automatic{"Auto talk"}else{"Talk"}
@@ -355,7 +361,7 @@ impl Ui{
         };
         set_text(self.status,label);
         if !detail.is_empty(){set_text(self.activity,&detail.chars().take(170).collect::<String>());}
-        if phase=="routing"{set_text(self.model,"Local first");}
+        if phase=="routing"{set_text(self.model,&browser_label());}
         if phase=="model"{set_text(self.model,"Text API");}
     }
     fn restore_target(&self){
@@ -427,6 +433,7 @@ impl Ui{
             let p=event.phase.as_str();let d=event.detail.as_str();
             match p{
                 "quit"=>return true,
+                "browser_selected"=>{set_text(self.model,&browser_label());self.phase("result",d);}
                 "model_info"=>{set_text(self.model,&d.chars().take(70).collect::<String>());set_text(self.activity,d);}
                 "capture_ready"=>{if !self.discard{self.phase(p,&format!("{d} Click Finish when done."));enable(self.talk,true);set_text(self.talk,"Finish");}}
                 "mic_level"=>{if !self.discard{set_text(self.meter,d);}}
@@ -540,7 +547,7 @@ pub fn run()->Result<(),String>{
         talk:control(hwnd,instance,"BUTTON","Talk",WS_TABSTOP|BS_OWNERDRAW,ID_TALK,12,40,74,40)?,
         expand:control(hwnd,instance,"BUTTON","Details",WS_TABSTOP|BS_OWNERDRAW,ID_EXPAND,299,40,79,40)?,
         status:control(hwnd,instance,"STATIC","Ready",0,ID_STATUS,100,42,195,19)?,
-        model:control(hwnd,instance,"STATIC","Local first",0,ID_MODEL,100,62,195,18)?,
+        model:control(hwnd,instance,"STATIC",&browser_label(),0,ID_MODEL,100,62,195,18)?,
         activity:control(hwnd,instance,"STATIC","Ready. Click Talk or type a command.",0,0,13,96,365,44)?,
         meter:control(hwnd,instance,"STATIC","Mic: idle",0,0,13,141,365,22)?,
         label:control(hwnd,instance,"STATIC","Command / transcript",0,0,13,170,365,20)?,

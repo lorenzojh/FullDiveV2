@@ -1,9 +1,28 @@
 "use strict";
-const HOST = "com.full_dive_windows.browser";
-let port = null, status = "Not connected";
-function connect() {
-  if (port) return;
+importScripts("host-config.js");
+const HOST = FULL_DIVE_HOST.name;
+let port = null, status = "Not connected", connecting = false;
+// Reject a copy loaded in the wrong browser instead of opening the wrong host.
+async function detectedBrowser() {
+  if (/\bEdg\//.test(navigator.userAgent || "")) return "edge";
+  const brands = navigator.userAgentData?.brands || [];
+  if (brands.some(b=>b.brand === "Microsoft Edge")) return "edge";
+  if (brands.some(b=>b.brand === "Brave")) return "brave";
+  if (typeof navigator.brave?.isBrave === "function") {
+    try { if (await navigator.brave.isBrave()) return "brave"; }
+    catch (_) { return "unknown"; }
+  }
+  return "chrome";
+}
+async function connect() {
+  if (port || connecting) return;
+  connecting = true;
   try {
+    const browser = await detectedBrowser();
+    if (browser !== FULL_DIVE_HOST.browser) {
+      status = "Wrong browser or browser identity unavailable: load the folder for " + FULL_DIVE_HOST.browser;
+      return;
+    }
     const p = chrome.runtime.connectNative(HOST);
     port = p; status = "Connected to local host";
     p.onDisconnect.addListener(() => {
@@ -21,6 +40,7 @@ function connect() {
       });
     });
   } catch (e) { status = String(e.message || e); port = null; }
+  finally { connecting = false; }
 }
 chrome.runtime.onInstalled.addListener(() => { connect(); chrome.alarms.create("reconnect",{periodInMinutes:0.5}); });
 chrome.runtime.onStartup.addListener(() => { connect(); chrome.alarms.create("reconnect",{periodInMinutes:0.5}); });
@@ -56,7 +76,7 @@ async function activate(tab){
 async function execute(command){
   if (!command || typeof command.op !== "string") throw new Error("Invalid browser operation.");
   const op=command.op,v=command.value;
-  if(op==="bridge_status")return {protocol:1,ready:true};
+  if(op==="bridge_status")return {protocol:1,ready:true,browser:FULL_DIVE_HOST.browser};
   if (op==="new_window") {await chrome.windows.create({focused:true});return "New browser window opened.";}
   if (op==="navigate") {
     const url=httpUrl(v);
