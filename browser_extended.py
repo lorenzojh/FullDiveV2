@@ -69,6 +69,9 @@ def javascript(code):
 def parse(text):
     text = normalize(text)
     lower = text.lower()
+    from intent_rules import parse as alias_parse
+    alias = alias_parse(lower)
+    if alias: return alias
 
     text = re.sub(r" (?:on|in) (?:this current|this|the current|the active|the) tab$", "", text, flags=re.I)
     lower = text.lower()
@@ -315,6 +318,8 @@ def parse(text):
     return previous_parse(text)
 
 
+VISIBLE_JS = "const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth&&s.visibility!=='hidden'&&s.display!=='none'};const label=e=>(e.getAttribute('aria-label')||e.innerText||e.title||e.placeholder||'').trim();"
+
 def execute(action):
     kind, value = action
     start = time.monotonic()
@@ -341,7 +346,7 @@ def execute(action):
             chrome('set matches to {}\nrepeat with i from 1 to count of tabs of front window\nif title of tab i of front window contains TARGET then set end of matches to i\nend repeat\nif count of matches is not 1 then error "Tab missing or ambiguous"\nset active tab index of front window to item 1 of matches'.replace('TARGET',json.dumps(value)))
             response='Switched to matching tab.'
         elif kind == "play_result":
-            result = javascript("(()=>{if(location.hostname!=='www.youtube.com')return 'unsupported';const a=[...document.querySelectorAll('a#video-title[href*=\"/watch?\"]')].find(e=>e.getClientRects().length);if(!a)return 'missing';a.click();return 'requested'})()")
+            result = javascript("(()=>{"+VISIBLE_JS+"if(!/(^|\\.)youtube\\.com$/.test(location.hostname))return 'unsupported';const a=[...document.querySelectorAll('a[href*=\"/watch?\"],a[href*=\"/shorts/\"]')].find(visible);if(!a)return 'missing';a.click();return 'requested'})()")
             if result != "requested": raise RuntimeError("No visible YouTube result")
             response = "Opened first visible video result."
         elif kind == 'media':
@@ -351,10 +356,15 @@ def execute(action):
         elif kind == 'site_search':
             from urllib.parse import urlsplit
             host=urlsplit(chrome('get URL of active tab of front window')).hostname or ''
-            if host.endswith('youtube.com'): url='https://www.youtube.com/results?search_query='+quote_plus(value)
-            elif host.endswith('wikipedia.org'): url='https://en.wikipedia.org/wiki/Special:Search?search='+quote_plus(value)
+            if (host=='youtube.com' or host.endswith('.youtube.com')): url='https://www.youtube.com/results?search_query='+quote_plus(value)
+            elif (host=='wikipedia.org' or host.endswith('.wikipedia.org')): url='https://en.wikipedia.org/wiki/Special:Search?search='+quote_plus(value)
             else: url='https://www.google.com/search?q='+quote_plus('site:'+host+' '+value)
             return previous_execute(('navigate',url))
+        elif kind == "close_window":
+            chrome("close front window")
+            response = "Closed the window."
+        elif kind == "list_elements":
+            response = javascript("(()=>{" + VISIBLE_JS + "return JSON.stringify([...document.querySelectorAll('a,button,input,[role=button],[role=link]')].filter(visible).map(label).filter(Boolean).slice(0,20))})()")
         elif kind == "close_tab":
             chrome("close active tab of front window")
             response = "Closed the tab."
@@ -490,14 +500,15 @@ set active tab index of front window to {value}
         document.querySelectorAll(
             'input[type="search"],input[name="q"],'
             + 'input[name="search_query"],'
-            + 'input[role="searchbox"]'
+            + 'input[role="searchbox"],input[aria-label*="search" i],input[placeholder*="search" i]'
         )
     ).filter(e => e.getClientRects().length && !e.disabled);
 
-    if (fields.length !== 1)
+    const focused = fields.includes(document.activeElement) ? document.activeElement : null;
+    if (!focused && fields.length !== 1)
         return 'MATCHES:' + fields.length;
 
-    const field = fields[0];
+    const field = focused || fields[0];
     field.focus();
 
     Object.getOwnPropertyDescriptor(

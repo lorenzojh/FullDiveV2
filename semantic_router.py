@@ -219,7 +219,12 @@ def parse(text):
         tokens=0
     )
 
-    if confidence < 0.70 or margin < 0.08:
+    # Lower margin only for explicit, directionally unambiguous scrolling.
+    direction = re.search(r"\b(up|down|upwards|downwards)\b", text, re.I)
+    explicit_scroll = (label in ('scroll_up','scroll_down') and direction and
+                       re.search(r'\bscroll\b', text, re.I) and
+                       direction[1].lower().startswith(label.split('_')[1]))
+    if confidence < (0.85 if explicit_scroll else 0.78) or margin < (0.035 if explicit_scroll else 0.08):
         return None
 
     if label == "scroll_down":
