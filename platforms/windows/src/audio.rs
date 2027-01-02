@@ -90,9 +90,16 @@ mod eval_tests{
 // launch/navigation/search commands. Never alter typed or edited text.
 pub fn spoken_command(text:&str)->&str{
     let t=text.trim();
-    let lower=t.to_ascii_lowercase();
-    let simple=["open ","open up ","launch ","start ","search for ","search the web for ","navigate to "].iter().any(|p|lower.starts_with(*p));
-    if simple&&!t.contains("://")&&!t.contains('/')&&!t.contains('\\'){t.trim_end_matches(['.','!','?']).trim_end()}else{t}
+    let candidate=t.trim_end_matches(['.','!','?']).trim_end();
+    // Never strip punctuation from explicit URLs or fields containing paths,
+    // query strings, or fragments; preserve literal text-entry payloads.
+    if candidate==t||candidate.contains("://")||candidate.contains('/')||candidate.contains('\\')
+        ||candidate.contains('?')||candidate.contains('#'){return t;}
+    use crate::router::Action;
+    match crate::router::route(candidate) {
+        Ok(Action::OpenUrl(_)|Action::WebSearch(_)|Action::Launch(_))=>candidate,
+        _=>t,
+    }
 }
 #[cfg(test)]
 mod spoken_tests{
@@ -100,6 +107,13 @@ mod spoken_tests{
     #[test] fn punctuation_only_for_simple_spoken_commands(){
         assert_eq!(spoken_command("Open YouTube."),"Open YouTube");
         assert_eq!(spoken_command("search for weather tomorrow."),"search for weather tomorrow");
+        for (spoken,expected) in [
+            ("Go to YouTube.","Go to YouTube"),
+            ("Take me to Google.","Take me to Google"),
+            ("Please visit GitHub.","Please visit GitHub"),
+            ("Search YouTube for rust.","Search YouTube for rust"),
+            ("Open Brave.","Open Brave"),
+        ]{assert_eq!(spoken_command(spoken),expected);}
         assert_eq!(spoken_command("type hello!"),"type hello!");
         assert_eq!(spoken_command("open https://example.com/a?"),"open https://example.com/a?");
     }

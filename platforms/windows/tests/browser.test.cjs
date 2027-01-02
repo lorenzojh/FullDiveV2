@@ -75,3 +75,13 @@ test("browser identity prevents a wrong extension-host connection",async()=>{
  assert.deepEqual(wrong.connections,[]);
  assert.equal((await brave.execute({op:"bridge_status"})).browser,"brave");
 });
+
+test("preferred Brave reuses its existing window and tab",async()=>{
+ const m=mock("brave","brave");
+ await m.execute({op:"focus_browser"});
+ assert.deepEqual(m.operations.map(op=>op[0]),["window","update"]);
+ await m.execute({op:"navigate",value:"https://example.com/"});
+ assert.equal(m.operations.at(-1)[1],1);
+ assert.equal(m.operations.at(-1)[2].url,"https://example.com/");
+ assert.equal(m.operations.some(op=>op[0]==="newWindow"||op[0]==="create"),false);
+});

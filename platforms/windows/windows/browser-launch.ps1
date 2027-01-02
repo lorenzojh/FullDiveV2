@@ -5,8 +5,19 @@ $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $value = [Console]::In.ReadToEnd()
 try {
-    if ($env:MAX_CONTROL_OP -notin @('browser_new_tab','browser_launch')) { throw 'Unknown browser request.' }
-    $browser = $value.Trim().ToLowerInvariant()
+    if ($env:MAX_CONTROL_OP -notin @('browser_new_tab','browser_launch','browser_navigate')) { throw 'Unknown browser request.' }
+    $url = $null
+    if ($env:MAX_CONTROL_OP -eq 'browser_navigate') {
+        $request = ConvertFrom-Json -InputObject $value
+        $browser = [string]$request.browser
+        $url = [string]$request.url
+        [Uri]$uri = $null
+        if ($browser -notin @('brave','chrome','edge') -or !$url -or $url.Length -gt 4096 -or
+            $url -match '[\s"''\\<>@]' -or ![Uri]::TryCreate($url,[UriKind]::Absolute,[ref]$uri) -or
+            $uri.Scheme -notin @('http','https') -or $uri.UserInfo) { throw 'Invalid named browser URL request.' }
+    } else {
+        $browser = $value.Trim().ToLowerInvariant()
+    }
     if ($browser -eq 'default') {
         $choice = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice' -Name ProgId -ErrorAction SilentlyContinue
         $progId = [string]$choice.ProgId
@@ -41,6 +52,10 @@ try {
         # Fixed local URL, not a user-controlled command-line argument.
         Start-Process -FilePath $exe -ArgumentList 'about:blank'
         [Console]::Write("Windows launched a blank-page request for $name. Check the browser for the new tab; if closed, it may open a window instead.")
+    } elseif ($env:MAX_CONTROL_OP -eq 'browser_navigate') {
+        # Only a validated HTTP(S) URL passed to the fixed installed executable.
+        Start-Process -FilePath $exe -ArgumentList $url
+        [Console]::Write("Navigation requested in $name. Browser bridge needed for tab control.")
     } else {
         Start-Process -FilePath $exe
         [Console]::Write("$name launch requested.")

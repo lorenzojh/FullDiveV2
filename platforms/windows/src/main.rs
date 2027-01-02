@@ -30,6 +30,38 @@ struct Session {
     prepared:Option<Prepared>,
     context:Context,
 }
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum AutoReview { PendingApproval, ExplicitReview, NoDeterministicMatch, OutsideRoutinePolicy }
+impl AutoReview {
+    fn code(self)->&'static str {
+        match self {
+            Self::PendingApproval=>"pending_approval",
+            Self::ExplicitReview=>"explicit_review",
+            Self::NoDeterministicMatch=>"no_deterministic_match",
+            Self::OutsideRoutinePolicy=>"outside_routine_policy",
+        }
+    }
+    fn message(self)->&'static str {
+        match self {
+            Self::PendingApproval=>"Review required: an earlier approval is pending. Resolve or cancel it first.",
+            Self::ExplicitReview=>"Review required: this command needs explicit manual control.",
+            Self::NoDeterministicMatch=>"Review required: no valid local command matched the transcript. Check the wording.",
+            Self::OutsideRoutinePolicy=>"Review required: this action is outside the routine automatic allowlist.",
+        }
+    }
+}
+fn prefer_browser_launch(input:&str,action:Action,selection:bridge::Selection)->Action{
+    if action==Action::Launch(router::App::Chrome)&&full_dive_core::router::generic_browser_launch(input){
+        if let bridge::Selection::Explicit(browser)=selection{
+            return Action::Launch(match browser{
+                bridge::Browser::Chrome=>router::App::Chrome,
+                bridge::Browser::Brave=>router::App::Brave,
+                bridge::Browser::Edge=>router::App::Edge,
+            });
+        }
+    }
+    action
+}
 fn get_block(index:Option<usize>)->Result<(String,String),String>{
     let value=platform::browser(&json!({"op":"code_block","value":index}))?;
     let code=value["code"].as_str().ok_or("Code block did not contain text.")?.to_owned();
@@ -125,7 +157,7 @@ impl Session {
         }
     }
     fn resolve(&mut self,input:&str)->Result<Action,String>{
-        self.context.resolve(input)
+        self.context.resolve(input).map(|action|prefer_browser_launch(input,action,bridge::selection()))
     }
     fn handle(&mut self,input:&str,dry:bool,interactive:bool)->(bool,bool){
         debug_log::event("command","Received command");
@@ -147,7 +179,7 @@ impl Session {
                 self.status("result","Dry run: browser selection unchanged.");
                 return (true,true);
             }
-            bridge::select(selected);
+            if let Err(error)=bridge::select(selected){self.status("error",&error);return (true,false);}
             self.context.clear();
             self.remote_task=None;
             self.status("browser_selected",selected.name());
@@ -202,31 +234,36 @@ impl Session {
     }
     // Probe a copy so a transcript requiring review cannot consume a pending fragment
     // or mutate the live context. This path never invokes AI fallback or shell review.
-    fn automatic_candidate(&self,input:&str)->Option<(Context,Action)>{
+    fn automatic_candidate(&self,input:&str)->Result<(Context,Action),AutoReview>{
         if self.prepared.is_some() || self.awaiting_run ||
             self.remote_task.as_ref().and_then(|task|task.pending.as_ref()).is_some() {
-            return None;
+            return Err(AutoReview::PendingApproval);
         }
         let lower=input.trim().trim_end_matches(['.','!','?']).trim().to_ascii_lowercase();
         if lower.starts_with("use browser ") || lower.starts_with("ask ai") || lower.starts_with("ai ") ||
             matches!(lower.as_str(),"run"|"approve action"|"reject action") {
-            return None;
+            return Err(AutoReview::ExplicitReview);
         }
         let mut context=self.context.clone();
-        let action=context.resolve(input).ok()?;
-        if !full_dive_core::permission::ExecutionMode::Automatic.allows_voice_action(&action){
-            return None;
+        let action=context.resolve(input).map_err(|_|AutoReview::NoDeterministicMatch)?;
+        let action=prefer_browser_launch(input,action,bridge::selection());
+        if matches!(&action,Action::Browser(v) if v["op"]=="close_tab") &&
+            !matches!(lower.as_str(),"close tab"|"close the tab"|"close this tab"|"close current tab"|"close the current tab"|"remove this tab"|"remove the current browser tab"){
+            return Err(AutoReview::OutsideRoutinePolicy);
         }
-        Some((context,action))
+        if !full_dive_core::permission::ExecutionMode::Automatic.allows_voice_action(&action){
+            return Err(AutoReview::OutsideRoutinePolicy);
+        }
+        Ok((context,action))
     }
     #[cfg(windows)]
-    fn handle_automatic(&mut self,input:&str)->bool{
-        let Some((context,action))=self.automatic_candidate(input) else{return false;};
+    fn handle_automatic(&mut self,input:&str)->Result<(),AutoReview>{
+        let (context,action)=self.automatic_candidate(input)?;
         self.context=context;
         self.status("auto_dispatched","Automatic mode accepted a local command.");
         // Execute exactly the action that passed policy, without routing the text again.
         let _=self.handle_resolved(action,false,true);
-        true
+        Ok(())
     }
     fn handle_resolved(&mut self,action:Action,dry:bool,interactive:bool)->(bool,bool){
         debug_log::event("router",&overlay::summary(&action));
@@ -309,9 +346,71 @@ impl Session {
         platform::run_reviewed_powershell(&task.code)
     }
 }
+// Small key=value settings file. Only known preferences, never credentials.
+fn config_entries(text:&str)->Result<Vec<(&'static str,String)>,String>{
+    let mut entries=Vec::new();
+    if text.len()>16384{return Err("config.txt exceeds 16 KiB.".into());}
+    for (index,line) in text.trim_start_matches('\u{feff}').lines().enumerate(){
+        let line=line.trim();
+        if line.is_empty()||line.starts_with('#'){continue;}
+        let (key,value)=line.split_once('=').ok_or_else(||format!("config.txt line {} needs key=value.",index+1))?;
+        let key=key.trim().to_ascii_lowercase();
+        let value=value.trim();
+        let lower=value.to_ascii_lowercase();
+        let on_off=matches!(lower.as_str(),"on"|"off");
+        let digit=|min,max|value.parse::<u32>().ok().filter(|n|*n>=min&&*n<=max).is_some();
+        let (name,valid,converted)=match key.as_str(){
+            "browser"=>("FULL_DIVE_BROWSER",bridge::Selection::parse(&lower).is_some(),lower.clone()),
+            "auto_run"=>("FULL_DIVE_AUTO_RUN",on_off,lower.clone()),
+            "continuous_listening"=>("FULL_DIVE_CONTINUOUS",on_off,lower.clone()),
+            "voice_responses"=>("FULL_DIVE_VOICE_RESPONSES",on_off,lower.clone()),
+            "adaptive_listening"=>("FULL_DIVE_ADAPTIVE_LISTENING",on_off,lower.clone()),
+            "verbose_logging"=>("FULL_DIVE_DEBUG",on_off,if lower=="on"{"1"}else{"0"}.into()),
+            "mic_gain"=>("FULL_DIVE_GAIN_MODE",on_off,lower.clone()),
+            "record_seconds"=>("FULL_DIVE_RECORD_SECONDS",digit(2,20),value.into()),
+            "microphone_device"=>("FULL_DIVE_MIC_DEVICE",digit(0,65535),value.into()),
+            "whisper_threads"=>("FULL_DIVE_WHISPER_THREADS",digit(1,16),value.into()),
+            "speech_engine"=>("FULL_DIVE_SPEECH_ENGINE",matches!(lower.as_str(),"whisper"|"windows"),lower.clone()),
+            "speech_voice"=>("FULL_DIVE_SPEECH_VOICE",!value.is_empty(),value.into()),
+            "speech_culture"=>("FULL_DIVE_SPEECH_CULTURE",!value.is_empty(),value.into()),
+            "opaque_overlay"=>("FULL_DIVE_OPAQUE",on_off,if lower=="on"{"1"}else{"0"}.into()),
+            "ai_models"=>("FULL_DIVE_MODELS",true,value.into()),
+            "ai_advanced_models"=>("FULL_DIVE_ADVANCED_MODELS",true,value.into()),
+            "ai_auto_fallback"=>("FULL_DIVE_AUTO_AI",on_off,if lower=="on"{"1"}else{"0"}.into()),
+            _=>return Err(format!("Unknown config.txt setting on line {}.",index+1)),
+        };
+        if !valid||value.chars().any(char::is_control){return Err(format!("Invalid config.txt value on line {}.",index+1));}
+        entries.push((name,converted));
+    }
+    Ok(entries)
+}
+fn load_config()->Result<(),String>{
+    let Some(base)=std::env::var_os("LOCALAPPDATA") else{return Ok(());};
+    let path=std::path::PathBuf::from(base).join("FullDiveWindows").join("config.txt");
+    let text=match std::fs::read_to_string(&path){
+        Ok(text)=>text,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(()),
+        Err(e)=>return Err(format!("Cannot read config.txt: {e}")),
+    };
+    // Parse all entries before applying any. Startup is still single-threaded.
+    for (key,value) in config_entries(&text)?{std::env::set_var(key,value);}
+    Ok(())
+}
 fn main(){
-    planner::init_credentials();
     let mut args:Vec<String>=std::env::args().skip(1).collect();
+    const EXT_ID:&str=include_str!("../windows/extension-id.txt");
+    let origin=format!("chrome-extension://{}/",EXT_ID.trim());
+    let host_mode=args.first().map(String::as_str)==Some("--native-host") ||
+        args.first().map(|s|s.trim_end_matches('/'))==Some(origin.trim_end_matches('/'));
+    // Native hosts use their own fixed identity, independent of user overlay preferences.
+    if !host_mode{
+        if let Err(error)=load_config(){eprintln!("{error}");std::process::exit(2);}
+        if let Ok(name)=std::env::var("FULL_DIVE_BROWSER"){
+            let Some(selected)=bridge::Selection::parse(&name) else {eprintln!("Invalid browser setting.");std::process::exit(2);};
+            if let Err(error)=bridge::select(selected){eprintln!("{error}");std::process::exit(2);}
+        }
+    }
+    planner::init_credentials();
     let mut verbose=std::env::var("FULL_DIVE_DEBUG").as_deref()==Ok("1");
     if args.first().map(String::as_str)==Some("--debug"){verbose=true;args.remove(0);}
     if args.first().map(String::as_str)==Some("--browser"){
@@ -319,7 +418,7 @@ fn main(){
             eprintln!("Use --browser auto|chrome|brave|edge before other options.");
             std::process::exit(2);
         };
-        bridge::select(selected);
+        if let Err(error)=bridge::select(selected){eprintln!("{error} Edit config.txt and restart to change browsers.");std::process::exit(2);}
         args.drain(..2);
     }
     if args.first().map(String::as_str)==Some("--overlay") && args.get(1).map(String::as_str)==Some("--debug"){verbose=true;args.remove(1);}
@@ -327,10 +426,8 @@ fn main(){
     // Chrome invokes this same executable with its extension origin as argv[1].
     // The installer registers a dedicated launcher batch-free via native host manifest,
     // so the origin itself is the native-host mode selector.
-    const EXT_ID:&str=include_str!("../windows/extension-id.txt");
-    let origin=format!("chrome-extension://{}/",EXT_ID.trim());
-    if args.first().map(String::as_str)==Some("--native-host") || args.first().map(|s|s.trim_end_matches('/'))==Some(origin.trim_end_matches('/')){
-        debug_log::event("startup","Chrome native host mode");
+    if host_mode{
+        debug_log::event("startup","Browser native host mode");
         if let Err(e)=bridge::host(){debug_log::detail("host_error",&e);eprintln!("{e}");std::process::exit(1);}
         return;
     }
@@ -396,6 +493,15 @@ fn main(){
                         }
                     }
                     Err(e)=>{eprintln!("{e}");std::process::exit(1);}
+                }
+                return;
+            },
+            Some("--check-automatic")=>{
+                let text=args.get(1..).unwrap_or(&[]).join(" ");
+                let session=Session::default();
+                match session.automatic_candidate(audio::spoken_command(&text)){
+                    Ok((_,action))=>println!("Automatic eligible: {} (no action executed).",overlay::summary(&action)),
+                    Err(reason)=>println!("{} ({}) No action executed.",reason.message(),reason.code()),
                 }
                 return;
             },
@@ -477,20 +583,46 @@ mod tests{
         let mut s=Session::default();assert!(s.handle("prepare block 1",true,true).1);
         assert!(s.prepared.is_none());assert!(s.handle("run the command",true,true).1);
     }
+    #[test] fn plain_text_configuration_is_bounded_and_validated(){
+        let settings=config_entries("\u{feff}# preferences\nbrowser=brave\nauto_run=on\nvoice_responses=off\nrecord_seconds=10\n").unwrap();
+        assert_eq!(settings[0],("FULL_DIVE_BROWSER","brave".into()));
+        assert_eq!(settings[1],("FULL_DIVE_AUTO_RUN","on".into()));
+        assert_eq!(settings[2],("FULL_DIVE_VOICE_RESPONSES","off".into()));
+        assert_eq!(settings[3],("FULL_DIVE_RECORD_SECONDS","10".into()));
+        assert!(config_entries("browser=chromee").is_err());
+        assert!(config_entries("record_seconds=1000").is_err());
+        assert!(config_entries("OPENROUTER_API_KEY=secret").is_err());
+    }
+    #[test] fn generic_browser_launch_uses_selected_browser(){
+        let selected=bridge::Selection::Explicit(bridge::Browser::Brave);
+        for phrase in ["open browser","open the browser","Please launch the browser.","switch to the browser","go to browser"]{
+            let action=router::route(phrase).unwrap();
+            assert_eq!(prefer_browser_launch(phrase,action,selected),Action::Launch(router::App::Brave),"{phrase}");
+        }
+        let chrome=Action::Launch(router::App::Chrome);
+        assert_eq!(prefer_browser_launch("open chrome",chrome.clone(),selected),chrome);
+    }
     #[test] fn automatic_candidates_preserve_context_and_never_plan(){
         let mut s=Session::default();
-        assert!(s.automatic_candidate("open notepad").is_some());
-        assert!(s.automatic_candidate("ask ai open notepad").is_none());
-        assert!(s.automatic_candidate("use browser brave").is_none());
-        assert!(s.automatic_candidate("open powershell").is_none());
-        assert!(s.automatic_candidate("run the command").is_none());
+        for phrase in ["open notepad", "Go to YouTube.", "take me to Google.", "reload",
+            "go back", "go forward", "play the first video", "pause the video"] {
+            assert!(s.automatic_candidate(audio::spoken_command(phrase)).is_ok(),"{phrase}");
+        }
+        assert_eq!(s.automatic_candidate("ask ai open notepad").err(),Some(AutoReview::ExplicitReview));
+        assert_eq!(s.automatic_candidate("use browser brave").err(),Some(AutoReview::ExplicitReview));
+        assert_eq!(s.automatic_candidate("open powershell").err(),Some(AutoReview::OutsideRoutinePolicy));
+        assert_eq!(s.automatic_candidate("click Submit").err(),Some(AutoReview::OutsideRoutinePolicy));
+        assert!(s.automatic_candidate("close tab").is_ok());
+        assert_eq!(s.automatic_candidate("close it").err(),Some(AutoReview::OutsideRoutinePolicy));
+        assert_eq!(s.automatic_candidate("run the command").err(),Some(AutoReview::OutsideRoutinePolicy));
+        assert_eq!(s.automatic_candidate("unrecognized words").err(),Some(AutoReview::NoDeterministicMatch));
         s.context.prompt(Pending::Open);
-        assert!(s.automatic_candidate("open powershell").is_none());
+        assert!(s.automatic_candidate("open powershell").is_err());
         assert_eq!(s.context.resolve("notepad").unwrap(),Action::Launch(router::App::Notepad));
         s.context.prompt(Pending::Search);
-        assert!(s.automatic_candidate("approve action").is_none());
+        assert!(s.automatic_candidate("approve action").is_err());
         s.awaiting_run=true;
-        assert!(s.automatic_candidate("open notepad").is_none());
+        assert_eq!(s.automatic_candidate("open notepad").err(),Some(AutoReview::PendingApproval));
     }
     #[test] fn shell_language_allowlist(){
         assert!(is_powershell("language-powershell"));assert!(is_powershell("language-ps1"));

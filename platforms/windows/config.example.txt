@@ -1,0 +1,22 @@
+# Copy to %LOCALAPPDATA%\FullDiveWindows\config.txt. Restart after editing.
+# Named browser = strict preference; auto = existing default-browser behavior.
+browser=brave
+auto_run=on
+continuous_listening=on
+voice_responses=off
+adaptive_listening=on
+verbose_logging=off
+
+# Optional settings (remove leading # to enable):
+# mic_gain=on
+# record_seconds=7
+# microphone_device=0
+# whisper_threads=4
+# speech_engine=whisper
+# speech_voice=Microsoft David Desktop
+# speech_culture=en-US
+# opaque_overlay=off
+# ai_models=
+# ai_advanced_models=
+# ai_auto_fallback=off
+# Keep API keys in the existing credential store, not this file.

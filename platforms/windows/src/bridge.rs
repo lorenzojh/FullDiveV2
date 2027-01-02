@@ -24,7 +24,17 @@ impl Selection {
     fn code(self)->u8{match self{Self::Auto=>0,Self::Explicit(Browser::Chrome)=>1,Self::Explicit(Browser::Brave)=>2,Self::Explicit(Browser::Edge)=>3}}
 }
 static SELECTION:std::sync::atomic::AtomicU8=std::sync::atomic::AtomicU8::new(0);
-pub fn select(value:Selection){SELECTION.store(value.code(),std::sync::atomic::Ordering::Relaxed);}
+// A named selection is strict until restart. Reuse the existing selection.
+pub fn locked_browser()->Option<Browser>{
+    match selection(){Selection::Explicit(browser)=>Some(browser),Selection::Auto=>None}
+}
+pub fn select(value:Selection)->Result<(),String>{
+    if let Some(browser)=locked_browser(){
+        if value!=Selection::Explicit(browser){return Err(format!("Browser locked to {}; selection unchanged.",browser.name()));}
+    }
+    SELECTION.store(value.code(),std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
 pub fn selection()->Selection{
     match SELECTION.load(std::sync::atomic::Ordering::Relaxed){
         1=>Selection::Explicit(Browser::Chrome),2=>Selection::Explicit(Browser::Brave),3=>Selection::Explicit(Browser::Edge),_=>Selection::Auto,
@@ -63,6 +73,9 @@ pub fn request(command:&Value)->Result<Value,BridgeError>{
     request_for(selection().browser(),command)
 }
 pub fn request_for(browser:Browser,command:&Value)->Result<Value,BridgeError>{
+    if let Some(locked)=locked_browser(){
+        if browser!=locked{return Err(BridgeError::Failed(format!("Browser locked to {}; other browser blocked.",locked.name())));}
+    }
     crate::debug_log::event("browser",&format!("Request browser={} op={} (local native messaging)",browser.name(),command["op"].as_str().unwrap_or("unknown")));
     let started=std::time::Instant::now();
     let key=secret(browser).map_err(BridgeError::Unavailable)?;
@@ -87,6 +100,7 @@ pub fn status() -> Value {
     };
     report["browser"]=json!(browser.name());
     report["selection"]=json!(selected.name());
+    report["locked"]=json!(locked_browser().is_some());
     report
 }
 fn status_from_reply(browser:Browser,reply: Result<Value, BridgeError>) -> Value {

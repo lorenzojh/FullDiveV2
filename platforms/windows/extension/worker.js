@@ -63,7 +63,7 @@ function httpUrl(value) {
 }
 async function windowTabs(){
   const win = await chrome.windows.getLastFocused({windowTypes:["normal"]});
-  if (!win || win.type !== "normal") throw new Error("No normal browser window; open Chrome first.");
+  if (!win || win.type !== "normal") throw new Error("No normal browser window; open " + FULL_DIVE_HOST.browser + " first.");
   const tabs=(await chrome.tabs.query({windowId:win.id})).sort((a,b)=>a.index-b.index);
   const tab=tabs.find(t=>t.active);
   if (!tab) throw new Error("No active browser tab.");
@@ -77,6 +77,10 @@ async function execute(command){
   if (!command || typeof command.op !== "string") throw new Error("Invalid browser operation.");
   const op=command.op,v=command.value;
   if(op==="bridge_status")return {protocol:1,ready:true,browser:FULL_DIVE_HOST.browser};
+  if (op==="focus_browser") {
+    const {tab}=await windowTabs();
+    await activate(tab);return "Existing browser window activated.";
+  }
   if (op==="new_window") {await chrome.windows.create({focused:true});return "New browser window opened.";}
   if (op==="navigate") {
     const url=httpUrl(v);

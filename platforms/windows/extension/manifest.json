@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Full Dive Windows Local Browser",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Execute explicit local Full Dive Windows commands in supported Chromium browsers. No AI or telemetry.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3QJcDvvSeId4rgyVUR1F3fjFLoY2fmOZI5wi1nlPj9XpXytW1RSR2kIHH1TkZcSBnW7GKyuBXQFy+0GGYYG5RfXS+V/QGz1qiqqCXBj6tJAcx5UGLfC6XvxzqT/TbszmEIpORE/9PlM8hdWSEQGOh7Qma+FgbInhNmSh4sgx65yMqWQWbdIxylHjkEoblMXF4hwtDjpc5iGL+koYRy72+rX612hv9rAC63HVoWITNJwWxbaCemq+7WKuy6pgJymsg0uos54SU6Dp+KQYTdpAemNoio53z02+tz/7Fyil9B0SHLfC/3vhnPRlH7P1Q7pRhMYg9+kqdXCq6FrarCcQJQIDAQAB",
   "permissions": [

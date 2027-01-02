@@ -21,7 +21,10 @@ impl ExecutionMode {
             Action::Browser(v) => matches!(v["op"].as_str(), Some(
                 "new_tab" | "new_window" | "next_tab" | "previous_tab" |
                 "select_tab" | "tab_title" | "list_tabs" | "page_info" |
-                "scroll" | "scroll_edge" | "zoom" | "find" | "find_text"
+                "scroll" | "scroll_edge" | "zoom" | "find" | "find_text" |
+                "back" | "forward" | "reload" | "restore_tab" | "media" |
+                "play_result" | "site_search" | "read_page" | "inspect_page" |
+                "close_tab" | "type_search" | "copy_url"
             )),
             _ => false,
         }
@@ -41,7 +44,10 @@ mod tests {
     fn routine_actions_allowed() {
         for phrase in ["open notepad", "open calculator", "open github",
             "search for rust", "open a new tab in Brave", "scroll down",
-            "next tab", "zoom in", "open", "find on page"] {
+            "next tab", "zoom in", "open", "find on page", "go back", "go forward",
+            "reload", "reopen the last closed tab", "pause the video",
+             "play the first video", "search this site for rust", "read page", "inspect page",
+            "close tab", "type cats into the search box", "copy this page URL"] {
             assert!(ExecutionMode::Automatic.allows_voice_action(&route(phrase).unwrap()), "{phrase}");
         }
     }
@@ -49,8 +55,8 @@ mod tests {
     fn sensitive_and_unknown_actions_not_allowed() {
         for phrase in ["open powershell", "open app Other", "run the command",
             "prepare clipboard powershell", "run the latest code block", "click Submit",
-            "desktop click Save", "type hello", "paste", "press enter", "close tab",
-            "reload", "copy the latest code block", "quit", "git status"] {
+            "desktop click Save", "type hello", "paste", "press enter",
+            "copy the latest code block", "quit", "git status"] {
             assert!(!ExecutionMode::Automatic.allows_voice_action(&route(phrase).unwrap()), "{phrase}");
         }
         assert!(!ExecutionMode::Automatic.allows_voice_action(&Action::Browser(serde_json::json!({"op":"unknown"}))));

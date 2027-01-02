@@ -58,6 +58,14 @@ fn normalize(mut s: &str) -> &str {
         match next { Some(n) => s=n, None => return s }
     }
 }
+/// Generic browser launch wording, separate from an explicit browser name.
+/// Platform preferences can resolve this without changing the v1 Mac contract.
+pub fn generic_browser_launch(raw: &str) -> bool {
+    let normalized=normalize(raw).trim_end_matches(['.','!','?']).trim().to_ascii_lowercase();
+    if matches!(normalized.as_str(),"browser"|"the browser"|"switch to the browser"){return true;}
+    first_after(&normalized,&["open up ","open ","launch ","start ","navigate to ","navigate ","go to ","visit ","take me to ","pull up ","load "])
+        .map(|arg|strip_article(arg)=="browser").unwrap_or(false)
+}
 fn browser(op: &str) -> Action { Action::Browser(json!({"op":op})) }
 fn with(op: &str, value: impl Into<Value>) -> Action { Action::Browser(json!({"op":op,"value":value.into()})) }
 fn number(s: &str) -> Option<usize> {

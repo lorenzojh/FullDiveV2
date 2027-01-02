@@ -87,7 +87,16 @@ impl Drop for Recorder{
         }
     }
 }
-pub fn capture(progress:&mut dyn FnMut(&str,&str))->Result<Vec<i16>,String>{
+pub struct Capture {
+    pub samples: Vec<i16>,
+    pub detected_activity: bool,
+    pub endpoint: bool,
+    pub stopped: bool,
+}
+pub fn capture(progress:&mut dyn FnMut(&str,&str), adaptive:bool)->Result<Capture,String>{
+    if FINISH.load(Ordering::Relaxed) {
+        return Ok(Capture { samples:Vec::new(), detected_activity:false, endpoint:false, stopped:true });
+    }
     let count=unsafe{waveInGetNumDevs()};
     if count==0{return Err("Windows reports no recording devices.".into());}
     let selected=match std::env::var("FULL_DIVE_MIC_DEVICE"){
@@ -105,7 +114,7 @@ pub fn capture(progress:&mut dyn FnMut(&str,&str))->Result<Vec<i16>,String>{
     let mut rec=Recorder{handle,event,buffers:Vec::new()};
     let mut id=MAPPER;
     let chosen=if unsafe{waveInGetID(handle,&mut id)}==0&&id!=MAPPER{format!("{id}: {}",name(id))}else{"Windows recording mapper".into()};
-    let message=format!("Input: {chosen} | 16 kHz, mono, 16-bit PCM | {seconds}s maximum");
+    let message=format!("Input: {chosen} | 16 kHz, mono, 16-bit PCM | {seconds}s window | adaptive={adaptive}");
     debug_log::event("microphone",&message);progress("diagnostic",&message);
     let size=mem::size_of::<Header>() as u32;
     for _ in 0..4{
@@ -116,13 +125,18 @@ pub fn capture(progress:&mut dyn FnMut(&str,&str))->Result<Vec<i16>,String>{
         check(unsafe{waveInAddBuffer(handle,b.ptr(),size)},"Queue recording buffer")?;
     }
     check(unsafe{waveInStart(handle)},"Start microphone")?;
-    progress("capture_ready",&format!("Speak now — recording for up to {seconds}s."));
+    let ready=if adaptive {format!("Speak now — {seconds}s to begin; then up to {seconds}s for the command.")}
+        else {format!("Speak now — recording for up to {seconds}s.")};
+    progress("capture_ready",&ready);
     let start=Instant::now();
     let mut samples=Vec::with_capacity(audio::RATE*seconds as usize);
+    let mut budget=full_dive_core::listening::CaptureBudget::new(seconds);
     let mut last_log=Instant::now();
     let mut last_data=Instant::now();
     let mut next=0;
-    while start.elapsed()<Duration::from_secs(seconds)&&!FINISH.load(Ordering::Relaxed){
+    let mut detector=full_dive_core::listening::EndpointDetector::default();
+    let mut endpoint=false;
+    'capture: while start.elapsed()<Duration::from_millis(budget.deadline_ms())&&!FINISH.load(Ordering::Relaxed){
         let wait=unsafe{WaitForSingleObject(event,100)};
         if wait==0xffffffff{return Err("Microphone event wait failed.".into());}
         // Buffers were queued in order; process them in recording order.
@@ -131,7 +145,7 @@ pub fn capture(progress:&mut dyn FnMut(&str,&str))->Result<Vec<i16>,String>{
             let chunk=b.copy_samples();
             let level=audio::rms(&chunk);
             let peak=audio::peak(&chunk);
-            let remaining=(audio::RATE*seconds as usize).saturating_sub(samples.len());
+            let remaining=(audio::RATE*(if adaptive{seconds*2}else{seconds}) as usize).saturating_sub(samples.len());
             samples.extend(chunk.iter().copied().take(remaining));
             last_data=Instant::now();
             let db=audio::db(level);
@@ -141,16 +155,33 @@ pub fn capture(progress:&mut dyn FnMut(&str,&str))->Result<Vec<i16>,String>{
             if last_log.elapsed()>=Duration::from_secs(1){
                 debug_log::detail("mic_level",&format!("RMS {:.1} dBFS; peak {:.1} dBFS",db,audio::db(peak)));last_log=Instant::now();
             }
+            // Use raw, complete frames only. Never trim already captured speech.
+            if adaptive && chunk.len()==audio::FRAME && remaining>=audio::FRAME {
+                endpoint=detector.observe(level);
+                if detector.has_activity()&&budget.onset_ms().is_none(){
+                    // Use the processed sample timeline (not UI/driver delay).
+                    let elapsed_ms=samples.len() as u64*1000/audio::RATE as u64;
+                    budget.mark_onset(elapsed_ms);
+                    if let Some(onset)=budget.onset_ms(){
+                        debug_log::event("microphone",&format!("Plausible onset at {onset} ms; deadline_ms={}",budget.deadline_ms()));
+                    }
+                }
+                if endpoint{break 'capture;}
+            }
             check(unsafe{waveInAddBuffer(handle,b.ptr(),size)},"Requeue recording buffer")?;
             next=(next+1)%rec.buffers.len();
-            if start.elapsed()>=Duration::from_secs(seconds)||FINISH.load(Ordering::Relaxed){break;}
+            if start.elapsed()>=Duration::from_millis(budget.deadline_ms())||FINISH.load(Ordering::Relaxed){break;}
         }
         if last_data.elapsed()>Duration::from_secs(3){return Err("Windows opened the microphone but returned no audio frames.".into());}
     }
     drop(rec); // device is released before recognition starts
-    if samples.is_empty(){return Err("No audio frames captured. Try again.".into());}
+    let stopped=FINISH.load(Ordering::Relaxed);
+    let reason=if stopped{"manual_finish"}else if endpoint{"trailing_pause"}else{"time_limit"};
+    debug_log::event("microphone",&format!("Capture ended: {reason}; elapsed_ms={}",start.elapsed().as_millis()));
+    if endpoint{progress("transcribing","Pause detected. Microphone released; preparing local recognition.");}
+    if samples.is_empty()&&!stopped{return Err("No audio frames captured. Try again.".into());}
     // Prevent any unusually slow or busy device from exceeding the requested clip length.
-    samples.truncate(audio::RATE*seconds as usize);
+    samples.truncate((audio::RATE as u64*budget.deadline_ms()/1000) as usize);
     debug_log::event("microphone",&format!("Captured {} samples ({:.2}s)",samples.len(),samples.len() as f64/audio::RATE as f64));
-    Ok(samples)
+    Ok(Capture{samples, detected_activity:detector.has_activity(), endpoint, stopped})
 }

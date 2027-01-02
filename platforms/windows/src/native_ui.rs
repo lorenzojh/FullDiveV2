@@ -2,8 +2,8 @@
 // UI calls are confined to the main thread. The Rust session lives on a worker thread.
 #![cfg(windows)]
 use crate::{debug_log,platform,Session};
-use full_dive_core::permission::ExecutionMode;
-use std::{cell::RefCell,ffi::c_void,ptr, sync::mpsc::{self,Receiver,Sender}};
+use full_dive_core::hands_free::{self,Completion,HandsFree};
+use std::{cell::RefCell,ffi::c_void,ptr, sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,Sender}},time::{Instant,Duration}};
 type Hwnd=*mut c_void;
 type Handle=*mut c_void;
 type Wparam=usize;
@@ -28,6 +28,7 @@ const WINDOW_EX:u32=WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_LAYERED;
 const WM_DESTROY:u32=0x0002;
 const WM_CLOSE:u32=0x0010;
 const WM_COMMAND:u32=0x0111;
+const WM_KEYDOWN:u32=0x0100;
 const WM_TIMER:u32=0x0113;
 const WM_SETFONT:u32=0x0030;
 const WM_PAINT:u32=0x000F;
@@ -45,7 +46,6 @@ const SWP_SHOWWINDOW:u32=0x0040;
 const SWP_NOACTIVATE:u32=0x0010;
 const ID_TALK:usize=101;
 const ID_EXPAND:usize=102;
-const ID_RUN:usize=103;
 const ID_CANCEL:usize=104;
 const ID_SPEAK:usize=105;
 const ID_DEBUG:usize=106;
@@ -54,7 +54,7 @@ const ID_COMMAND:usize=108;
 const ID_RESULT:usize=109;
 const ID_MODEL:usize=110;
 const ID_STATUS:usize=111;
-const ID_MODE:usize=112;
+const ID_HANDS_FREE:usize=113;
 const WIDTH:i32=390;
 const SHORT:i32=92;
 const TALL:i32=466;
@@ -194,8 +194,8 @@ unsafe fn draw_button(di:&DrawItem){
     let pressed=di.item_state&0x1!=0;
     let focused=di.item_state&0x10!=0;
     let title=get_text(di.hwnd);
-    let primary=matches!(di.ctl_id as usize,ID_TALK|ID_RUN);
-    let active_toggle=matches!(di.ctl_id as usize,ID_DEBUG|ID_SPEAK|ID_MODE)&&title.ends_with("on");
+    let primary=di.ctl_id as usize==ID_TALK;
+    let active_toggle=matches!(di.ctl_id as usize,ID_DEBUG|ID_SPEAK|ID_HANDS_FREE)&&title.ends_with("on");
     let close=di.ctl_id as usize==ID_CLOSE;
     let (fill,ink)=if disabled{(rgb(42,49,60),rgb(115,130,148))}
         else if pressed{(rgb(62,92,113),TEXT)}
@@ -263,7 +263,7 @@ fn control(parent:Hwnd,instance:Handle,class:&str,text:&str,style:u32,id:usize,x
 }
 
 #[derive(Debug)]
-enum Request{Listen,Command{ text:String,speak:bool,typed:bool },Automatic{ text:String,speak:bool },Quit}
+enum Request{Listen{continuous:bool},Command{ text:String,speak:bool,typed:bool },Automatic{ text:String,speak:bool,permit:Option<Arc<AtomicBool>> },ClearContext,Quit}
 struct Event{phase:String,detail:String}
 fn worker(rx:Receiver<Request>,tx:Sender<Event>){
     let notify=move |phase:&str,detail:&str|{
@@ -275,10 +275,11 @@ fn worker(rx:Receiver<Request>,tx:Sender<Event>){
     while let Ok(req)=rx.recv(){
         match req{
             Request::Quit=>break,
-            Request::Listen=>{
+            Request::ClearContext=>session.context.clear(),
+            Request::Listen{continuous}=>{
                 debug_log::event("voice","Local speech recognition requested");
                 session.status("mic_starting","Initializing offline microphone. Wait for Speak now.");
-                let result=platform::listen(|kind,detail|{
+                let result=platform::listen_overlay(continuous,|kind,detail|{
                     match kind{
                         "starting"=>session.status("mic_starting",detail),
                         "ready"=>session.status("listening",detail),
@@ -292,16 +293,23 @@ fn worker(rx:Receiver<Request>,tx:Sender<Event>){
                     }
                 });
                 match result{
-                    Ok(text) if !text.trim().is_empty()=>session.status("transcript",&text),
+                    Ok(platform::ListenOutcome::Transcript{text,complete}) if !text.trim().is_empty()=>
+                        session.status(if complete{"transcript"}else{"incomplete_transcript"},&text),
+                    Ok(platform::ListenOutcome::Idle)=>session.status("hands_free_idle","No plausible speech detected; recognizer skipped."),
+                    Ok(platform::ListenOutcome::Cancelled)=>session.status("capture_cancelled","Capture cancelled."),
                     Ok(_)=>session.status("error","No speech recognized. Try again."),
                     Err(e)=>session.status("error",&format!("Offline recognition failed: {e}")),
                 }
                 session.status("done","");
             }
-            Request::Automatic{text,speak}=>{
+            Request::Automatic{text,speak,permit}=>{
+                if permit.as_ref().map(|p|!p.load(Ordering::Acquire)).unwrap_or(false){
+                    session.status("capture_cancelled","Stopped before command dispatch.");session.status("done","");continue;
+                }
                 session.speak=speak;
-                if !session.handle_automatic(&text){
-                    session.status("auto_review","Review required. Click Run if the transcript is correct.");
+                if let Err(reason)=session.handle_automatic(&text){
+                    debug_log::event("auto_review",reason.code());
+                    session.status(if reason==crate::AutoReview::NoDeterministicMatch{"auto_unmatched"}else{"auto_review"},reason.message());
                 }
                 session.status("done","");
             }
@@ -320,28 +328,34 @@ fn worker(rx:Receiver<Request>,tx:Sender<Event>){
 
 struct Ui{
     hwnd:Hwnd,talk:Hwnd,expand:Hwnd,status:Hwnd,model:Hwnd,activity:Hwnd,label:Hwnd,
-    command:Hwnd,run:Hwnd,cancel:Hwnd,speak:Hwnd,debug:Hwnd,mode_button:Hwnd,meter:Hwnd,result_label:Hwnd,result:Hwnd,
-    expanded:bool,busy:bool,discard:bool,voice_on:bool,mode:ExecutionMode,transcript:String,speech_note:String,last_phase:String,previous:Hwnd,
-    tx:Sender<Request>,rx:Receiver<Event>,last_heartbeat:std::time::Instant,
+    command:Hwnd,cancel:Hwnd,speak:Hwnd,debug:Hwnd,hands_free_button:Hwnd,meter:Hwnd,result_label:Hwnd,result:Hwnd,
+    expanded:bool,busy:bool,discard:bool,voice_on:bool,auto_run:bool,transcript:String,speech_note:String,last_phase:String,previous:Hwnd,
+    hands_free:HandsFree,restart_at:Option<Instant>,permit:Arc<AtomicBool>,
+    tx:Sender<Request>,rx:Receiver<Event>,last_heartbeat:Instant,
 }
 thread_local!{static UI:RefCell<Option<Ui>>=RefCell::new(None);}
 fn browser_label()->String{
     match crate::bridge::selection(){
         crate::bridge::Selection::Auto=>"Local: auto (Chrome)".into(),
-        crate::bridge::Selection::Explicit(browser)=>format!("Local: {}",browser.name()),
+        crate::bridge::Selection::Explicit(browser)=>format!("{}: {}",if crate::bridge::locked_browser().is_some(){"Only"}else{"Local"},browser.name()),
     }
 }
 impl Ui{
     fn talk_label(&self)->&'static str {
-        if self.mode==ExecutionMode::Automatic{"Auto talk"}else{"Talk"}
+        if self.hands_free.active(){"Stop"}else{"Talk"}
     }
     fn set_busy(&mut self,busy:bool){
-        self.busy=busy;enable(self.talk,!busy);set_text(self.talk,self.talk_label());enable(self.run,!busy);enable(self.command,!busy);enable(self.mode_button,!busy);
-        set_text(self.cancel,if busy{"Discard"}else{"Cancel"});
+        self.busy=busy;
+        let active=self.hands_free.active();
+        enable(self.talk,active||!busy);set_text(self.talk,self.talk_label());
+        enable(self.command,!busy&&!active);
+        enable(self.hands_free_button,active||!busy);
+        set_text(self.hands_free_button,if active{"Hands-free: on"}else{"Hands-free: off"});
+        set_text(self.cancel,if active{"Stop"}else if busy{"Discard"}else{"Cancel"});
     }
     fn set_expanded(&mut self,expanded:bool){
         self.expanded=expanded;set_text(self.expand,if expanded{"Less"}else{"Details"});
-        for c in [self.activity,self.meter,self.label,self.command,self.run,self.cancel,self.speak,self.debug,self.mode_button,self.result_label,self.result]{show(c,expanded);}
+        for c in [self.activity,self.meter,self.label,self.command,self.cancel,self.speak,self.debug,self.hands_free_button,self.result_label,self.result]{show(c,expanded);}
         let (w,h)=outer_size(if expanded{TALL}else{SHORT});
         let mut r=Rect{left:0,top:0,right:0,bottom:0};
         unsafe{
@@ -357,7 +371,7 @@ impl Ui{
         let label=match phase{
             "idle"|"result"|"done"=>"Ready","mic_starting"=>"Starting microphone","listening"|"capture_ready"=>"Speak now","transcribing"=>"Transcribing locally","routing"=>"Matching local rules",
             "model"=>"Planning with OpenRouter","executing"=>"Working","speaking"=>"Speaking locally",
-            "transcript"|"auto_review"=>"Review transcript","auto_dispatched"=>"Working","preview"=>"Review action","error"=>"Needs attention",_=>phase,
+            "transcript"|"incomplete_transcript"|"auto_unmatched"|"auto_review"=>"Review transcript","auto_dispatched"=>"Working","preview"=>"Review action","error"=>"Needs attention",_=>phase,
         };
         set_text(self.status,label);
         if !detail.is_empty(){set_text(self.activity,&detail.chars().take(170).collect::<String>());}
@@ -369,7 +383,65 @@ impl Ui{
     }
     fn request(&mut self,request:Request){
         self.set_busy(true);
-        if self.tx.send(request).is_err(){self.set_busy(false);self.phase("error","Local worker disconnected.");self.set_expanded(true);}
+        if self.tx.send(request).is_err(){
+            self.hands_free.stop();self.permit.store(false,Ordering::Release);self.restart_at=None;
+            self.set_busy(false);self.phase("error","Local worker disconnected.");self.set_expanded(true);
+        }
+    }
+    fn begin_capture(&mut self){
+        self.restart_at=None;
+        self.set_expanded(true);self.discard=false;self.transcript.clear();self.speech_note.clear();
+        set_text(self.command,"");set_text(self.meter,"Mic: waiting for audio");
+        self.phase("mic_starting","Initializing microphone. Wait for Speak now.");
+        crate::microphone::reset_finish();
+        self.request(Request::Listen{continuous:self.hands_free.active()});
+    }
+    fn set_voice(&mut self,on:bool){
+        self.voice_on=on;set_text(self.speak,if on{"Voice: on"}else{"Voice: off"});
+    }
+    fn pause_hands_free(&mut self,detail:&str,discard_busy:bool){
+        self.permit.store(false,Ordering::Release);
+        self.hands_free.stop();self.restart_at=None;
+        if discard_busy&&self.busy{
+            self.discard=true;crate::microphone::finish();
+        }
+        let _=self.tx.send(Request::ClearContext);
+        let busy=self.busy;self.set_busy(busy);
+        set_text(self.activity,detail);
+    }
+    fn rearm(&mut self,completion:Completion){
+        if self.hands_free.after(completion){
+            self.restart_at=Some(Instant::now()+Duration::from_millis(hands_free::REARM_DELAY_MS));
+            self.set_busy(false);
+            self.phase("idle","Hands-free: waiting briefly before listening again.");
+        }else{
+            let detail=match completion{
+                Completion::IdleWindow=>"Hands-free paused after repeated quiet recordings.",
+                Completion::ReviewRequired=>"Hands-free paused for a sensitive action. Type a deliberate command and press Enter.",
+                Completion::RetryInput=>"Hands-free paused after repeated unmatched or incomplete speech.",
+                Completion::Error=>"Hands-free paused. See the latest result for details.",
+                Completion::LocalSuccess=>"Hands-free paused.",
+            };
+            self.pause_hands_free(detail,false);
+        }
+    }
+    fn submit_typed(&mut self){
+        if self.busy||self.hands_free.active(){return;}
+        let text=get_text(self.command).trim().to_owned();
+        if text.is_empty(){return;}
+        let typed=self.transcript.is_empty()||text!=self.transcript;
+        if text=="RUN"&&!typed{self.phase("error","Type RUN manually to confirm execution.");return;}
+        let text=if typed{text}else{crate::audio::spoken_command(&text).to_owned()};
+        self.transcript.clear();set_text(self.command,"");self.discard=false;
+        self.phase("routing","Matching local command rules");
+        self.restore_target();self.request(Request::Command{text,speak:self.voice_on,typed});
+    }
+    fn start_hands_free(&mut self){
+        if !self.auto_run{self.phase("error","Set auto_run=on in config.txt and restart to use hands-free.");return;}
+        self.hands_free.start();
+        self.permit=Arc::new(AtomicBool::new(true));
+        let _=self.tx.send(Request::ClearContext);
+        self.begin_capture();
     }
     fn click(&mut self,id:usize){
         debug_log::detail("ui_click",&format!("Control ID={id} busy={}",self.busy));
@@ -382,34 +454,23 @@ impl Ui{
                 set_text(self.result,&debug_log::path());
             }
             ID_CLOSE=>unsafe{PostMessageW(self.hwnd,WM_CLOSE,0,0);},
-            ID_SPEAK=>{self.voice_on=!self.voice_on;set_text(self.speak,if self.voice_on{"Voice: on"}else{"Voice: off"});}
+            ID_SPEAK=>{self.set_voice(!self.voice_on);}
             ID_EXPAND=>self.set_expanded(!self.expanded),
-            ID_MODE if !self.busy=>{
-                self.mode=if self.mode==ExecutionMode::Manual{ExecutionMode::Automatic}else{ExecutionMode::Manual};
-                let auto=self.mode==ExecutionMode::Automatic;
-                set_text(self.mode_button,if auto{"Auto: on"}else{"Auto: off"});
-                set_text(self.talk,self.talk_label());
-                set_text(self.activity,if auto{"Auto runs routine voice commands. Other commands need Run."}else{"Manual: review each transcript, then click Run."});
-                debug_log::event("execution_mode",if auto{"automatic"}else{"manual"});
+            ID_HANDS_FREE if self.hands_free.active()=>{
+                self.pause_hands_free("Hands-free stopping. In-flight actions cannot be undone.",true);
+            }
+            ID_HANDS_FREE if !self.busy=>self.start_hands_free(),
+            ID_TALK if self.hands_free.active()=>{
+                self.pause_hands_free("Hands-free stopping. In-flight actions cannot be undone.",true);
             }
             ID_TALK if self.busy&&self.last_phase=="capture_ready"=>{
                 crate::microphone::finish();enable(self.talk,false);set_text(self.talk,self.talk_label());self.phase("transcribing","Finishing capture. Transcribing locally.");
             }
             ID_TALK if !self.busy=>{
-                self.set_expanded(true);self.discard=false;self.transcript.clear();self.speech_note.clear();set_text(self.command,"");set_text(self.meter,"Mic: waiting for audio");
-                self.phase("mic_starting","Initializing microphone. Wait for Speak now.");
-                self.request(Request::Listen);
+                self.begin_capture();
             }
-            ID_RUN if !self.busy=>{
-                let text=get_text(self.command).trim().to_owned();
-                if text.is_empty(){self.phase("error","Enter a command first.");return;}
-                let typed=self.transcript.is_empty()||text!=self.transcript;
-                if text=="RUN"&&!typed{self.phase("error","Type RUN manually to confirm execution.");return;}
-                let text=if typed{text}else{crate::audio::spoken_command(&text).to_owned()};
-                self.transcript.clear();self.discard=false;
-                let speak=self.voice_on;
-                self.phase("routing","Matching local command rules");
-                self.restore_target();self.request(Request::Command{text,speak,typed});
+            ID_CANCEL if self.hands_free.active()=>{
+                self.pause_hands_free("Hands-free stopping. In-flight actions cannot be undone.",true);
             }
             ID_CANCEL=>{
                 if self.busy{self.discard=true;crate::microphone::finish();enable(self.talk,false);set_text(self.talk,self.talk_label());set_text(self.activity,"Discard requested. Dispatched actions cannot be undone.");}
@@ -435,21 +496,26 @@ impl Ui{
                 "quit"=>return true,
                 "browser_selected"=>{set_text(self.model,&browser_label());self.phase("result",d);}
                 "model_info"=>{set_text(self.model,&d.chars().take(70).collect::<String>());set_text(self.activity,d);}
-                "capture_ready"=>{if !self.discard{self.phase(p,&format!("{d} Click Finish when done."));enable(self.talk,true);set_text(self.talk,"Finish");}}
+                "capture_ready"=>{if !self.discard{
+                    if self.hands_free.active(){self.phase(p,&format!("{d} Click Stop to pause hands-free."));set_text(self.talk,"Stop");}
+                    else{self.phase(p,&format!("{d} Click Finish when done."));set_text(self.talk,"Finish");}
+                    enable(self.talk,true);
+                }}
                 "mic_level"=>{if !self.discard{set_text(self.meter,d);}}
-                "mic_gain"=>{set_text(self.result,d);enable(self.talk,false);set_text(self.talk,self.talk_label());}
-                "transcribing"=>{self.phase(p,d);enable(self.talk,false);set_text(self.talk,self.talk_label());}
+                "mic_gain"=>{if !self.hands_free.active(){set_text(self.result,d);}enable(self.talk,self.hands_free.active());set_text(self.talk,self.talk_label());}
+                "transcribing"=>{self.phase(p,d);enable(self.talk,self.hands_free.active());set_text(self.talk,self.talk_label());}
                 "speech_confidence"=>{self.speech_note=d.into();}
                 "speech_engine"=>{set_text(self.model,d);}
-                "transcript"=>{
+                "transcript"|"incomplete_transcript"=>{
                     if !self.discard{
                         self.transcript=d.into();set_text(self.command,d);self.set_expanded(true);
-                        let note=if self.mode==ExecutionMode::Automatic{"Automatic mode: checking local command.".to_owned()}else if self.speech_note.is_empty(){"Review transcript, then click Run.".to_owned()}else{self.speech_note.clone()};
+                        let note=if p=="incomplete_transcript"{"Recording limit reached. Please repeat the command.".to_owned()}else if self.auto_run{"Checking local command automatically.".to_owned()}else{"Automatic execution disabled. Press Enter to submit.".to_owned()};
+                        if p=="incomplete_transcript"{set_text(self.result,&note);}
                         self.phase(p,&note);
                     }
                     else{self.phase("idle","Transcript discarded.");}
                 }
-                "auto_review"=>{self.phase(p,d);}
+                "auto_review"|"auto_unmatched"=>{set_text(self.result,d);self.phase(p,d);}
                 "auto_dispatched"=>{
                     self.transcript.clear();
                     set_text(self.command,"");
@@ -467,15 +533,45 @@ impl Ui{
                 "done"=>{
                     self.set_busy(false);
                     if self.discard{self.transcript.clear();set_text(self.command,"");set_text(self.result,"Discarded result. An already dispatched action may have occurred.");self.phase("idle","Ready");self.discard=false;}
-                    else if self.last_phase=="transcript" && self.mode==ExecutionMode::Automatic && !self.transcript.trim().is_empty(){
+                    else if self.hands_free.active()&&matches!(self.last_phase.as_str(),"transcript"|"incomplete_transcript")&&hands_free::stop_phrase(&self.transcript){
+                        self.transcript.clear();set_text(self.command,"");
+                        self.phase("idle","Voice stop recognized.");
+                        self.pause_hands_free("Hands-free paused by voice.",false);
+                    }
+                    else if self.hands_free.active()&&self.last_phase=="incomplete_transcript"{
+                        self.rearm(Completion::RetryInput);
+                    }
+                    else if self.auto_run&&self.last_phase=="transcript" && !self.transcript.trim().is_empty(){
+                        if let Some(on)=hands_free::voice_preference(&self.transcript){
+                            self.set_voice(on);
+                            self.transcript.clear();set_text(self.command,"");
+                            set_text(self.result,if on{"Voice responses enabled."}else{"Voice responses muted."});
+                            if self.hands_free.active(){self.rearm(Completion::LocalSuccess);}
+                            else{self.phase("idle","Voice preference updated.");}
+                            continue;
+                        }
                         let text=crate::audio::spoken_command(&self.transcript).to_owned();
+                        let permit=if self.hands_free.active(){Some(self.permit.clone())}else{None};
                         self.restore_target();
-                        self.request(Request::Automatic{text,speak:self.voice_on});
+                        self.request(Request::Automatic{text,speak:self.voice_on,permit});
+                    }
+                    else if self.hands_free.active(){
+                        let outcome=match self.last_phase.as_str(){
+                            "hands_free_idle"=>Completion::IdleWindow,
+                            "result"=>Completion::LocalSuccess,
+                            "auto_unmatched"|"incomplete_transcript"=>Completion::RetryInput,
+                            "auto_review"|"preview"|"transcript"=>Completion::ReviewRequired,
+                            _=>Completion::Error,
+                        };
+                        self.rearm(outcome);
                     }
                     else if matches!(self.last_phase.as_str(),"routing"|"model"|"executing"|"mic_starting"|"listening"|"capture_ready"|"transcribing"|"speaking"){self.phase("idle","Ready");}
                 }
                 _=>self.phase(p,d),
             }
+        }
+        if !self.busy&&self.hands_free.active()&&self.restart_at.map(|at|Instant::now()>=at).unwrap_or(false){
+            self.begin_capture();
         }
         false
     }
@@ -517,7 +613,7 @@ unsafe extern "system" fn wnd_proc(hwnd:Hwnd,msg:u32,w:Wparam,l:Lparam)->Lresult
         WM_CLOSE=>{DestroyWindow(hwnd);0}
         WM_DESTROY=>{
             KillTimer(hwnd,1);
-            UI.with(|cell|{if let Ok(state)=cell.try_borrow(){if let Some(ui)=state.as_ref(){let _=ui.tx.send(Request::Quit);}}});
+            UI.with(|cell|{if let Ok(state)=cell.try_borrow(){if let Some(ui)=state.as_ref(){ui.permit.store(false,Ordering::Release);crate::microphone::finish();let _=ui.tx.send(Request::Quit);}}});
             PostQuitMessage(0);0
         }
         _=>DefWindowProcW(hwnd,msg,w,l)
@@ -542,25 +638,27 @@ pub fn run()->Result<(),String>{
     debug_log::event("overlay","Main window created");
     let (request_tx,request_rx)=mpsc::channel();
     let (event_tx,event_rx)=mpsc::channel();
+    let voice_on=std::env::var("FULL_DIVE_VOICE_RESPONSES").as_deref()!=Ok("off");
+    let auto_run=std::env::var("FULL_DIVE_AUTO_RUN").as_deref()!=Ok("off");
     let ui=Ui{
         hwnd,
         talk:control(hwnd,instance,"BUTTON","Talk",WS_TABSTOP|BS_OWNERDRAW,ID_TALK,12,40,74,40)?,
         expand:control(hwnd,instance,"BUTTON","Details",WS_TABSTOP|BS_OWNERDRAW,ID_EXPAND,299,40,79,40)?,
         status:control(hwnd,instance,"STATIC","Ready",0,ID_STATUS,100,42,195,19)?,
         model:control(hwnd,instance,"STATIC",&browser_label(),0,ID_MODEL,100,62,195,18)?,
-        activity:control(hwnd,instance,"STATIC","Ready. Click Talk or type a command.",0,0,13,96,365,44)?,
+        activity:control(hwnd,instance,"STATIC","Ready. Talk runs routine commands; type and press Enter.",0,0,13,96,365,44)?,
         meter:control(hwnd,instance,"STATIC","Mic: idle",0,0,13,141,365,22)?,
-        label:control(hwnd,instance,"STATIC","Command / transcript",0,0,13,170,365,20)?,
+        label:control(hwnd,instance,"STATIC","Command / transcript (Enter to submit typed command)",0,0,13,170,365,20)?,
         command:control(hwnd,instance,"EDIT","",WS_TABSTOP|WS_BORDER|0x80,ID_COMMAND,12,192,366,32)?,
-        run:control(hwnd,instance,"BUTTON","Run",WS_TABSTOP|BS_OWNERDRAW,ID_RUN,307,232,71,32)?,
-        cancel:control(hwnd,instance,"BUTTON","Cancel",WS_TABSTOP|BS_OWNERDRAW,ID_CANCEL,229,232,72,32)?,
-        speak:control(hwnd,instance,"BUTTON","Voice: on",WS_TABSTOP|BS_OWNERDRAW,ID_SPEAK,12,232,101,32)?,
+        cancel:control(hwnd,instance,"BUTTON","Cancel",WS_TABSTOP|BS_OWNERDRAW,ID_CANCEL,229,232,149,32)?,
+        speak:control(hwnd,instance,"BUTTON",if voice_on{"Voice: on"}else{"Voice: off"},WS_TABSTOP|BS_OWNERDRAW,ID_SPEAK,12,232,101,32)?,
         debug:control(hwnd,instance,"BUTTON",if debug_log::enabled(){"Logs: on"}else{"Logs: off"},WS_TABSTOP|BS_OWNERDRAW,ID_DEBUG,119,232,104,32)?,
-        mode_button:control(hwnd,instance,"BUTTON","Auto: off",WS_TABSTOP|BS_OWNERDRAW,ID_MODE,12,271,140,32)?,
+        hands_free_button:control(hwnd,instance,"BUTTON","Hands-free: off",WS_TABSTOP|BS_OWNERDRAW,ID_HANDS_FREE,12,271,366,32)?,
         result_label:control(hwnd,instance,"STATIC","Latest result / review",0,0,13,315,366,20)?,
         result:control(hwnd,instance,"EDIT","No command yet.",WS_BORDER|WS_VSCROLL|WS_TABSTOP|0x0004|0x0800|0x0040,ID_RESULT,12,337,366,116)?,
-        expanded:false,busy:false,discard:false,voice_on:true,mode:ExecutionMode::Manual,transcript:String::new(),speech_note:String::new(),last_phase:"idle".into(),previous,
-        tx:request_tx,rx:event_rx,last_heartbeat:std::time::Instant::now(),
+        expanded:false,busy:false,discard:false,voice_on,auto_run,transcript:String::new(),speech_note:String::new(),last_phase:"idle".into(),previous,
+        hands_free:HandsFree::default(),restart_at:None,permit:Arc::new(AtomicBool::new(false)),
+        tx:request_tx,rx:event_rx,last_heartbeat:Instant::now(),
     };
     let _close=control(hwnd,instance,"BUTTON","×",WS_TABSTOP|BS_OWNERDRAW,ID_CLOSE,WIDTH-35,3,29,26)?;
     unsafe{SendMessageW(ui.command,EM_SETLIMITTEXT,12000,0);SendMessageW(ui.command,0x00D3,3,8|(8<<16));}
@@ -578,11 +676,28 @@ pub fn run()->Result<(),String>{
     debug_log::event("overlay","Window visible; entering message loop");
     println!("Native floating overlay opened. Look at the bottom-right of your desktop.");
     std::thread::spawn(move||worker(request_rx,event_tx));
+    if std::env::var("FULL_DIVE_CONTINUOUS").as_deref()==Ok("on"){
+        UI.with(|cell|{if let Some(ui)=cell.borrow_mut().as_mut(){ui.start_hands_free();}});
+    }
     let mut msg:Msg=unsafe{std::mem::zeroed()};
     loop{
         let r=unsafe{GetMessageW(&mut msg,NULL,0,0)};
         if r==0{break;}
         if r==-1{return Err(last_error("GetMessageW"));}
+        if msg.message==WM_KEYDOWN&&msg.wparam==13{
+            let handled=UI.with(|cell|{
+                if let Ok(mut state)=cell.try_borrow_mut(){
+                    if let Some(ui)=state.as_mut(){
+                        if msg.hwnd==ui.command{
+                            if msg.lparam&(1isize<<30)==0{ui.submit_typed();}
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
+            if handled{continue;}
+        }
         unsafe{if IsDialogMessageW(hwnd,&mut msg)==0{TranslateMessage(&msg);DispatchMessageW(&msg);}}
     }
     UI.with(|cell|{cell.borrow_mut().take();});

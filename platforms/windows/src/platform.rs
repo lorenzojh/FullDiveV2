@@ -21,17 +21,47 @@ fn navigate(url:&str)->Result<String,String>{
         Err(bridge::BridgeError::Unavailable(e)) if bridge::selection()==bridge::Selection::Auto=>{
             crate::debug_log::event("navigate",&format!("Bridge unavailable: {e}; using Windows default browser"));imp::open(url)
         },
+        Err(bridge::BridgeError::Unavailable(_)) if bridge::locked_browser().is_some()=>{
+            let name=bridge::locked_browser().expect("lock set at startup").name();
+            crate::debug_log::event("navigate",&format!("Selected bridge unavailable; launching URL only in {name}"));
+            browser_launch("browser_navigate",&json!({"browser":name,"url":url}).to_string())
+        },
         Err(e)=>Err(e.message()),
+    }
+}
+fn apply_browser_lock(dispatch:BrowserDispatch,locked:Option<bridge::Browser>)->Result<BrowserDispatch,String>{
+    let Some(browser)=locked else{return Ok(dispatch);};
+    let allowed=match browser{
+        bridge::Browser::Chrome=>Target::Chrome,bridge::Browser::Brave=>Target::Brave,bridge::Browser::Edge=>Target::Edge,
+    };
+    let choose=|target|match target {
+        Target::Auto|Target::Default=>Ok(allowed),
+        named if named==allowed=>Ok(allowed),
+        _=>Err(format!("Browser is locked to {}; request blocked.",browser.name())),
+    };
+    match dispatch {
+        BrowserDispatch::Launch(target)=>choose(target).map(BrowserDispatch::Launch),
+        BrowserDispatch::NewTab(target)=>choose(target).map(BrowserDispatch::NewTab),
+        other=>Ok(other),
     }
 }
 fn execute_browser(dispatch: BrowserDispatch) -> Result<String, String> {
     match dispatch {
         BrowserDispatch::Navigate(url) => navigate(&url),
-        BrowserDispatch::Launch(target) => match target {
-            Target::Chrome => imp::launch(&App::Chrome),
-            Target::Brave => imp::launch(&App::Brave),
-            Target::Edge => imp::launch(&App::Edge),
-            Target::Auto | Target::Default => browser_launch("browser_launch", "default"),
+        BrowserDispatch::Launch(target) => {
+            if let Some(browser)=bridge::locked_browser(){
+                match bridge::request_for(browser,&json!({"op":"focus_browser"})){
+                    Ok(v)=>return Ok(display(v)),
+                    Err(bridge::BridgeError::Unavailable(_))=>{},
+                    Err(e)=>return Err(e.message()),
+                }
+            }
+            match target {
+                Target::Chrome => imp::launch(&App::Chrome),
+                Target::Brave => imp::launch(&App::Brave),
+                Target::Edge => imp::launch(&App::Edge),
+                Target::Auto | Target::Default => browser_launch("browser_launch", "default"),
+            }
         },
         BrowserDispatch::NewTab(Target::Default) => new_browser_tab("default"),
         BrowserDispatch::NewTab(target) => {
@@ -91,7 +121,12 @@ pub fn execute(action: &Action) -> full_dive_core::ToolResult {
     let request_id = format!("{}-{}", std::process::id(), NEXT_REQUEST.fetch_add(1, Ordering::Relaxed));
     let result = match browser_dispatch::from_router(action) {
         Err(error) => ToolResult::error(request_id, ResultState::Rejected, "invalid_browser_command", error.into()),
-        Ok(Some(dispatch)) => classify_result(request_id, action, execute_browser(dispatch)),
+        Ok(Some(dispatch)) => match apply_browser_lock(dispatch,bridge::locked_browser()){
+            Ok(dispatch)=>classify_result(request_id,action,execute_browser(dispatch)),
+            Err(error)=>ToolResult::error(request_id,ResultState::Rejected,"browser_locked",error),
+        },
+        Ok(None) if bridge::locked_browser().is_some()&&matches!(action,Action::Launch(App::Registered(_)))=>
+            ToolResult::error(request_id,ResultState::Rejected,"browser_locked","Arbitrary registered app launches are disabled in browser-only mode; use a fixed application command.".into()),
         Ok(None) => match desktop_contract::from_router(action) {
             Err(error) => ToolResult::error(request_id, ResultState::Rejected, "invalid_desktop_command", error.into()),
             Ok(Some(command)) => classify_result(request_id, action, execute_desktop(command)),
@@ -142,6 +177,15 @@ mod execution_tests {
         let report = capabilities();
         assert_eq!(report.platform, std::env::consts::OS);
         assert_eq!(report.version, full_dive_core::VERSION);
+    }
+    #[test]
+    fn browser_lock_blocks_named_other_browsers_and_remaps_default(){
+        let lock=Some(bridge::Browser::Brave);
+        assert_eq!(apply_browser_lock(BrowserDispatch::Launch(Target::Default),lock).unwrap(),BrowserDispatch::Launch(Target::Brave));
+        assert_eq!(apply_browser_lock(BrowserDispatch::NewTab(Target::Auto),lock).unwrap(),BrowserDispatch::NewTab(Target::Brave));
+        assert_eq!(apply_browser_lock(BrowserDispatch::NewTab(Target::Default),lock).unwrap(),BrowserDispatch::NewTab(Target::Brave));
+        assert!(apply_browser_lock(BrowserDispatch::Launch(Target::Chrome),lock).is_err());
+        assert!(apply_browser_lock(BrowserDispatch::NewTab(Target::Edge),lock).is_err());
     }
     #[test]
     fn malformed_browser_action_rejected_before_io() {
@@ -217,9 +261,13 @@ fn execute_inner(action:&Action)->Result<String,String>{
 pub fn set_clipboard(text:&str)->Result<String,String>{powershell("set_clipboard",text)}
 pub fn get_clipboard()->Result<String,String>{powershell("read_clipboard","")}
 #[cfg(windows)]
-fn captured_audio(progress:&mut dyn FnMut(&str,&str))->Result<Vec<i16>,String>{
+fn captured_audio(progress:&mut dyn FnMut(&str,&str), adaptive:bool)->Result<Vec<i16>,String>{
     crate::microphone::reset_finish();
-    let mut samples=crate::microphone::capture(progress)?;
+    let samples=crate::microphone::capture(progress,adaptive)?.samples;
+    prepare_audio(samples,progress)
+}
+#[cfg(windows)]
+fn prepare_audio(mut samples:Vec<i16>,progress:&mut dyn FnMut(&str,&str))->Result<Vec<i16>,String>{
     let gain_on=std::env::var("FULL_DIVE_GAIN_MODE").as_deref()!=Ok("off");
     let g=crate::audio::normalize(&mut samples,gain_on);
     let summary=format!("Raw peak {:.1} dBFS, strongest RMS {:.1} dBFS; gain {:+.1} dB ({:.1}x); output peak {:.1} dBFS, RMS {:.1} dBFS",
@@ -229,7 +277,7 @@ fn captured_audio(progress:&mut dyn FnMut(&str,&str))->Result<Vec<i16>,String>{
     Ok(samples)
 }
 #[cfg(windows)]
-pub fn mic_test(mut progress:impl FnMut(&str,&str))->Result<(),String>{captured_audio(&mut progress).map(|_|())}
+pub fn mic_test(mut progress:impl FnMut(&str,&str))->Result<(),String>{captured_audio(&mut progress,false).map(|_|())}
 #[cfg(not(windows))]
 pub fn mic_test(_:impl FnMut(&str,&str))->Result<(),String>{Err("Microphone capture requires Windows.".into())}
 #[cfg(windows)]
@@ -247,28 +295,46 @@ pub fn speech_status()->String{
 #[cfg(not(windows))]
 pub fn speech_status()->String{"Offline speech requires Windows.".into()}
 #[cfg(windows)]
-pub fn listen(mut progress:impl FnMut(&str,&str))->Result<String,String>{
-    // Direct SAPI is retained as a manually selected baseline.
+pub enum ListenOutcome { Transcript { text:String, complete:bool }, Idle, Cancelled }
+#[cfg(windows)]
+pub fn listen(progress:impl FnMut(&str,&str))->Result<String,String>{
+    crate::microphone::reset_finish();
+    match listen_overlay(false,progress)? {
+        ListenOutcome::Transcript{text,..}=>Ok(text),
+        ListenOutcome::Idle|ListenOutcome::Cancelled=>Err("No speech captured.".into()),
+    }
+}
+#[cfg(windows)]
+pub fn listen_overlay(continuous:bool,mut progress:impl FnMut(&str,&str))->Result<ListenOutcome,String>{
+    // UI resets Finish before enqueueing, rather than after a potential Stop click.
     if std::env::var("FULL_DIVE_DIRECT_SPEECH").as_deref()==Ok("1"){
-        return windows_recognize(&[],&mut progress);
+        if continuous{return Err("Hands-free requires native PCM capture; disable direct SAPI mode.".into());}
+        return windows_recognize(&[],&mut progress).map(|text|ListenOutcome::Transcript{text,complete:true});
     }
     let use_windows=std::env::var("FULL_DIVE_SPEECH_ENGINE").as_deref()==Ok("windows");
-    // Verify installation before accessing the microphone.
     let whisper_dir=if use_windows{None}else{Some(crate::whisper::locate()?)};
-    let samples=captured_audio(&mut progress)?;
+    let adaptive=std::env::var("FULL_DIVE_ADAPTIVE_LISTENING").as_deref()!=Ok("off");
+    if continuous&&!adaptive{return Err("Hands-free requires adaptive listening. Remove the off override.".into());}
+    let captured=crate::microphone::capture(&mut progress,adaptive)?;
+    if continuous&&captured.stopped{return Ok(ListenOutcome::Cancelled);}
+    if continuous&&!captured.detected_activity{return Ok(ListenOutcome::Idle);}
+    // In hands-free mode, an utterance cut by the hard limit needs review.
+    let complete=!continuous||captured.endpoint;
+    let samples=prepare_audio(captured.samples,&mut progress)?;
     let wav=crate::audio::wave(&samples);
-    if let Some(dir)=whisper_dir{
+    let text=if let Some(dir)=whisper_dir{
         progress("transcribing","Whisper Base English — local CPU recognition. Microphone released.");
         progress("speech_engine","Whisper Base English");
         let started=std::time::Instant::now();
         let text=crate::whisper::transcribe(&dir,&wav)?;
         progress("confidence",&format!("Whisper Base English ({:.1}s). Review transcript; accuracy measured via comparison test.",started.elapsed().as_secs_f64()));
-        Ok(text)
+        text
     }else{
         progress("speech_engine","Windows Speech");
         progress("transcribing","Windows Speech — local recognition. Microphone released.");
-        windows_recognize(&wav,&mut progress)
-    }
+        windows_recognize(&wav,&mut progress)?
+    };
+    Ok(ListenOutcome::Transcript{text,complete})
 }
 #[cfg(windows)]
 pub fn whisper_self_test()->Result<String,String>{
@@ -284,7 +350,7 @@ type CompareResult=Vec<(&'static str,u128,Result<String,String>)>;
 #[cfg(windows)]
 pub fn compare_speech(mut progress:impl FnMut(&str,&str))->Result<CompareResult,String>{
     let dir=crate::whisper::locate()?;
-    let samples=captured_audio(&mut progress)?;
+    let samples=captured_audio(&mut progress,false)?;
     let wav=crate::audio::wave(&samples);
     progress("transcribing","Testing Windows Speech on captured audio...");
     let started=std::time::Instant::now();

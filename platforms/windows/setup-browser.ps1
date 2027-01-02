@@ -1,15 +1,21 @@
 param(
     [ValidateSet('Chrome','Brave','Edge')]
-    [string]$Browser = 'Chrome'
+    [string]$Browser = 'Chrome',
+    [string]$ExecutablePath
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $browserId = $Browser.ToLowerInvariant()
 $hostName = if ($browserId -eq 'chrome') { 'com.full_dive_windows.browser' } else { "com.full_dive_windows.browser_$browserId" }
 $suffix = if ($browserId -eq 'chrome') { '' } else { "-$browserId" }
-$exe = Join-Path $root 'target\release\full-dive-windows.exe'
-if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = Join-Path $root 'full-dive-windows.exe' }
-if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build first: cargo build --release' }
+if ($ExecutablePath) {
+    $exe = (Resolve-Path -LiteralPath $ExecutablePath).Path
+} else {
+    $exe = Join-Path $root 'target\preferences\release\full-dive-windows.exe'
+    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = Join-Path $root 'target\release\full-dive-windows.exe' }
+    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = Join-Path $root 'full-dive-windows.exe' }
+}
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build first with tools/build-release.ps1.' }
 $id = (Get-Content -LiteralPath (Join-Path $root 'windows\extension-id.txt') -Raw).Trim()
 if ($id -notmatch '^[a-p]{32}$') { throw 'Invalid extension ID.' }
 $directory = Join-Path $env:LOCALAPPDATA 'FullDiveWindows'
@@ -29,7 +35,7 @@ if ($browserId -ne 'chrome') {
     # The native host manifest accepts an executable path, not extra arguments.
     # A fixed executable name identifies its browser-specific local channel.
     $hostExe = Join-Path $directory "full-dive-native-$browserId.exe"
-    Copy-Item -LiteralPath $exe -Destination $hostExe -Force
+    try { Copy-Item -LiteralPath $exe -Destination $hostExe -Force } catch { throw "Cannot update the $Browser native host. Disable the Full Dive extension in $Browser, wait briefly, and retry. $($_.Exception.Message)" }
     $exe = $hostExe
     $sourceExtension = $extensionFolder
     $extensionFolder = Join-Path $directory "extensions\$browserId"
