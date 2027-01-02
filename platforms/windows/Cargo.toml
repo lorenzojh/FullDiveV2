@@ -1,0 +1,15 @@
+[package]
+name = "full-dive-windows"
+version = "0.4.7"
+edition = "2021"
+description = "Local-first Windows computer-use prototype"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

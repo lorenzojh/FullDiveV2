@@ -1,0 +1,444 @@
+mod bridge;
+mod audio;
+#[cfg(windows)]
+mod microphone;
+#[cfg(windows)]
+mod whisper;
+mod debug_log;
+mod platform;
+mod router;
+mod overlay;
+#[cfg(windows)]
+mod native_ui;
+mod planner;
+use router::{route, Action};
+use std::io::{self,Write};
+use std::time::{Duration,Instant};
+use serde_json::json;
+
+const HELP:&str=include_str!("../COMMANDS.txt");
+const EXPIRY:Duration=Duration::from_secs(120);
+struct Prepared { code:String, at:Instant }
+enum Pending { Open, Search, Find }
+#[derive(Default)]
+struct Session {
+    speak:bool,
+    observer:Option<Box<dyn Fn(&str,&str)>>,
+    overlay_mode:bool,
+    awaiting_run:bool,
+    remote_task:Option<planner::Task>,
+    last:Option<Action>,
+    prepared:Option<Prepared>,
+    pending:Option<Pending>,
+}
+fn get_block(index:Option<usize>)->Result<(String,String),String>{
+    let value=platform::browser(&json!({"op":"code_block","value":index}))?;
+    let code=value["code"].as_str().ok_or("Code block did not contain text.")?.to_owned();
+    let language=value["language"].as_str().unwrap_or("").to_owned();
+    Ok((code,language))
+}
+fn is_powershell(language:&str)->bool{
+    language.split_whitespace().any(|s|matches!(s.to_ascii_lowercase().as_str(),"powershell"|"language-powershell"|"language-ps1"|"ps1"|"language-pwsh"|"pwsh"|"lang-powershell"))
+}
+fn preview(code:&str){
+    // Debug-format each line to keep control codes from writing directly to the terminal.
+    // The exact original string, not this presentation, is retained for execution.
+    println!("--- REVIEW POWERSHELL COMMAND (exact text, escaped for display) ---");
+    for line in code.split('\n') { println!("{line:?}"); }
+    println!("--- END PREVIEW ---");
+}
+impl Session {
+    fn status(&self, phase:&str, detail:&str){
+        debug_log::event("phase",phase);
+        // Full text only with explicit verbose opt-in.
+        debug_log::detail(phase,detail);
+        if let Some(observer)=&self.observer{observer(phase,detail);}
+    }
+    fn respond(&self,text:&str){
+        println!("{text}");
+        self.status("result",text);
+        if self.speak && !text.trim().is_empty(){
+            // The complete response remains in the console; long UI dumps are not read aloud.
+            let spoken=if text.chars().count()>1200 {"Long result displayed in the console."}else{text};
+            self.status("speaking","Speaking locally");
+            if let Err(e)=platform::speak(spoken){eprintln!("Local speech output unavailable: {e}");self.status("error",&format!("Local speech output unavailable: {e}"));}
+            else{self.status("result",text);}
+        }
+    }
+    fn reply_ai(&self,text:&str){
+        println!("{text}");
+        self.status("result",text);
+        if self.speak && !text.trim().is_empty(){
+            self.status("speaking","Speaking model response locally");
+            if let Err(e)=platform::speak(text){self.status("error",&format!("Local speech output unavailable: {e}"));}
+            else{self.status("result",text);}
+        }
+    }
+    fn ask_remote(&mut self,mut task:planner::Task)->(bool,bool){
+        self.pending=None;
+        let result=planner::plan(&task,|phase,detail|self.status(phase,detail));
+        match result{
+            Ok(reply)=>{
+                let info=format!("{} · {} tokens",reply.model,reply.tokens.map(|v|v.to_string()).unwrap_or("unknown".into()));
+                println!("[OpenRouter | {info}]");
+                self.status("model_info",&info);
+                match reply.decision{
+                    planner::Decision::Answer(text)=>{task.finished=true;self.reply_ai(&text);}
+                    planner::Decision::Escalate(text)=>{
+                        task.finished=true;self.reply_ai(&format!("The configured models need more information: {text}"));
+                    }
+                    planner::Decision::Action(proposal)=>{
+                        let detail=format!("Proposed action: {}\n\n{}\n\nModel: {info}\n\nType 'approve action' to run this one command, or 'reject action' to cancel. Expires in two minutes.",proposal.command,proposal.explanation);
+                        self.status("preview",&detail);
+                        println!("{detail}");
+                        if self.speak{
+                            self.status("speaking","Speaking action proposal locally");
+                            if let Err(e)=platform::speak(&format!("Proposed command: {}. {}. Approve or reject this action.",proposal.command,proposal.explanation)){self.status("error",&format!("Offline speech unavailable: {e}"));}
+                            self.status("preview",&detail);
+                        }
+                        task.pending=Some(proposal);
+                    }
+                }
+                self.remote_task=Some(task);
+                (true,true)
+            }
+            Err(e)=>{eprintln!("{e}");self.status("error",&e);self.remote_task=Some(task);(true,false)}
+        }
+    }
+    fn approve_remote(&mut self)->(bool,bool){
+        let Some(mut task)=self.remote_task.take() else{self.status("error","No remote action is pending.");return (true,false)};
+        let Some(proposal)=task.pending.take() else{self.remote_task=Some(task);self.status("error","No remote action is pending.");return (true,false)};
+        if !proposal.valid(){self.remote_task=Some(task);self.status("error","Remote proposal expired. Ask again.");return (true,false);}
+        self.status("executing",&overlay::summary(&proposal.action));
+        match platform::execute(&proposal.action){
+            Ok(result)=>{
+                task.record(&proposal.command,&result);
+                let message=if task.finished{format!("{result}\n\nTask reached the six-step limit. Start a new request if needed.")}
+                    else{format!("{result}\n\nTo share this text result with OpenRouter and plan the next step, type 'ai continue'.")};
+                self.remote_task=Some(task);self.respond(&message);(true,true)
+            }
+            Err(e)=>{
+                task.record(&proposal.command,&format!("FAILED: {e}"));
+                self.remote_task=Some(task);
+                self.status("error",&format!("{e}\nInspect manually; type 'ai continue' only if you want to share the failure text and plan the next step."));
+                (true,false)
+            }
+        }
+    }
+    fn resolve(&mut self,input:&str)->Result<Action,String>{
+        let parsed=route(input);
+        // Explicit control commands take precedence over a pending question.
+        if matches!(&parsed,Ok(Action::Cancel|Action::Quit|Action::Help)){
+            self.pending=None;return parsed;
+        }
+        match self.pending.take(){
+            Some(Pending::Open)=>{
+                match parsed { Ok(a @ (Action::OpenUrl(_)|Action::Launch(_)))=>Ok(a), _=>route(&format!("open {input}")) }
+            }
+            Some(Pending::Search)=>{
+                if input.trim().is_empty(){Err("Search query missing.".into())}
+                else{route(&format!("search for {input}"))}
+            }
+            Some(Pending::Find)=>if input.trim().is_empty(){Err("Find text missing.".into())}else if input.chars().any(char::is_control){Err("Use a single-line search.".into())}else{Ok(Action::Browser(json!({"op":"find_text","value":input})))},
+            None=>parsed,
+        }
+    }
+    fn handle(&mut self,input:&str,dry:bool,interactive:bool)->(bool,bool){
+        debug_log::event("command","Received command");
+        debug_log::detail("input",input);
+        let started=Instant::now();
+        let outcome=self.handle_inner(input,dry,interactive);
+        debug_log::event("command",&format!("completed success={} keep_running={} elapsed_ms={}",outcome.1,outcome.0,started.elapsed().as_millis()));
+        outcome
+    }
+    fn handle_inner(&mut self,input:&str,dry:bool,interactive:bool)->(bool,bool){
+        self.status("routing","Matching local command rules");
+        let lower=input.to_ascii_lowercase();
+        if lower=="ai status"{self.respond(&planner::configuration());return (true,true);}
+        if lower=="ai reset"||lower=="reject action"{
+            self.remote_task=None;self.respond("Remote proposal and task cleared. Nothing executed.");return (true,true);
+        }
+        if lower=="approve action"{
+            if dry{self.status("result","Dry run: no remote action executed.");return (true,true);}
+            return self.approve_remote();
+        }
+        if lower=="ai continue"{
+            if dry{self.status("result","Dry run: no text sent to OpenRouter.");return (true,true);}
+            if let Some(task)=self.remote_task.take(){
+                if task.can_continue(){return self.ask_remote(task);}
+                self.remote_task=Some(task);
+            }
+            self.status("error","No approved tool result to continue, or a proposal is awaiting review or task is finished.");
+            return (true,false);
+        }
+        if lower.starts_with("ask ai "){
+            let goal=input[7..].trim();
+            if goal.is_empty(){self.status("error","Enter a question or task after ask ai.");return (true,false);}
+            if dry{self.status("result","Dry run: no text sent to OpenRouter.");return (true,true);}
+            return self.ask_remote(planner::Task::new(goal));
+        }
+        // Overlay confirmation is always typed separately. No shell is launched from a transcript.
+        if self.overlay_mode && input=="RUN" && self.awaiting_run {
+            self.awaiting_run=false;
+            let result=self.prepared.take().ok_or("No command is prepared.".to_owned()).and_then(|task|{
+                if task.at.elapsed()>EXPIRY{return Err("Prepared command expired.".into());}
+                self.status("executing","Running reviewed PowerShell in a separate console");
+                platform::run_reviewed_powershell(&task.code)
+            });
+            match result{Ok(text)=>{self.respond(&text);return (true,true);},Err(e)=>{self.status("error",&e);return (true,false);}}
+        }
+        let action=match self.resolve(input){
+            Ok(Action::Repeat)=>match self.last.clone(){Some(a)=>a,None=>{eprintln!("No repeatable action has succeeded.");self.status("error","No repeatable action has succeeded.");return (true,false);}},
+            Ok(a)=>a,
+            Err(e)=>{
+                if !dry && planner::auto_fallback() && e.starts_with("Command not recognized") && !input.trim().is_empty(){
+                    debug_log::event("router","No local rule matched; falling back to configured model");
+                    return self.ask_remote(planner::Task::new(input));
+                }
+                debug_log::event("router_error",&e);
+                eprintln!("{e}");self.status("error",&e);return (true,false);
+            }
+        };
+        debug_log::event("router",&overlay::summary(&action));
+        debug_log::detail("router",&format!("Selected rule: {action:?}"));
+        if !matches!(&action,Action::Help|Action::Cancel|Action::Quit) && self.remote_task.as_ref().and_then(|task|task.pending.as_ref()).is_some(){
+            self.remote_task=None;
+            self.status("result","Earlier model proposal cleared because another command was selected.");
+        }
+        match &action {
+            Action::Quit=>return (false,true),
+            Action::Help=>{println!("{HELP}");self.status("result",HELP);return (true,true);}
+            Action::NeedOpen=>{self.pending=Some(Pending::Open);self.respond("What should I open?");return (true,true);}
+            Action::NeedSearch=>{self.pending=Some(Pending::Search);self.respond("Search for what?");return (true,true);}
+            Action::Say(s)=>{self.respond(s);return (true,true);}
+            Action::Cancel=>{self.pending=None;self.prepared=None;self.awaiting_run=false;self.remote_task=None;self.respond("Cancelled. No pending command.");return (true,true);}
+            Action::Browser(v) if v["op"]=="find" => {self.pending=Some(Pending::Find);self.respond("Find what on this page?");return (true,true);}
+            _=>{}
+        }
+        if dry{
+            println!("[rules | AI tokens: 0] {action:?}\nDry run: no action executed.");
+            self.status("result",&format!("Dry run: {}. No action taken.",overlay::summary(&action)));
+            if action.repeatable(){self.last=Some(action);}
+            return (true,true);
+        }
+        println!("[rules | AI tokens: 0]");
+        self.status("executing",&overlay::summary(&action));
+        let outcome=match &action{
+            Action::CopyBlock(index)=>get_block(*index).and_then(|(code,_)|platform::set_clipboard(&code)),
+            Action::PrepareBlock(index)=>{
+                self.prepared=None;self.awaiting_run=false;
+                if !interactive { Err("Preparing code requires the interactive session.".into()) }
+                else{get_block(*index).and_then(|(code,language)|{
+                    if !is_powershell(&language) {
+                        return Err("Only explicitly labeled PowerShell blocks can be run on Windows. Copy/review the block manually, then use 'prepare clipboard powershell' if it is valid PowerShell.".into());
+                    }
+                    self.prepare(code)
+                })}
+            }
+            Action::PrepareClipboard=>{
+                self.prepared=None;self.awaiting_run=false;
+                if !interactive{Err("Preparing code requires the interactive session.".into())}
+                else{platform::get_clipboard().and_then(|code|self.prepare(code))}
+            }
+            Action::RunPrepared=>{
+                if !interactive{Err("Running a prepared command requires the interactive session.".into())}
+                else if self.overlay_mode{
+                    if let Some(task)=self.prepared.as_ref().filter(|task|task.at.elapsed()<=EXPIRY){
+                        self.awaiting_run=true;
+                        self.status("preview",&format!("Review PowerShell carefully. Type RUN in the command box to confirm.\n\n{}",task.code));
+                        Ok("Awaiting typed RUN confirmation.".into())
+                    }else{self.prepared=None;self.awaiting_run=false;Err("No unexpired prepared command.".into())}
+                }
+                else{self.run_prepared()}
+            }
+            _=>platform::execute(&action)
+        };
+        match outcome{
+            Ok(result)=>{self.respond(&result);if action.repeatable(){self.last=Some(action);}else{self.last=None;}(true,true)}
+            Err(e)=>{eprintln!("Action failed: {e}");self.status("error",&e);self.last=None;(true,false)}
+        }
+    }
+    fn prepare(&mut self,code:String)->Result<String,String>{
+        if code.trim().is_empty(){return Err("Code is empty.".into());}
+        if code.encode_utf16().count()>9000{return Err("Code is too long for the reviewed-command runner.".into());}
+        platform::set_clipboard(&code)?;
+        preview(&code);
+        self.status("preview",&code);
+        self.prepared=Some(Prepared{code,at:Instant::now()});
+        Ok("Prepared for 120 seconds. Review carefully. Type 'run the command' or 'cancel command'.".into())
+    }
+    fn run_prepared(&mut self)->Result<String,String>{
+        let task=self.prepared.take().ok_or("No command is prepared.")?;
+        if task.at.elapsed()>EXPIRY{return Err("Prepared command expired.".into());}
+        preview(&task.code);
+        print!("This executes code with your Windows account permissions. Type RUN to confirm: ");
+        io::stdout().flush().map_err(|e|e.to_string())?;
+        let mut answer=String::new();
+        io::stdin().read_line(&mut answer).map_err(|e|e.to_string())?;
+        if answer.trim()!="RUN"||task.at.elapsed()>EXPIRY{return Err("Command cancelled or expired.".into());}
+        platform::run_reviewed_powershell(&task.code)
+    }
+}
+fn main(){
+    planner::init_credentials();
+    let mut args:Vec<String>=std::env::args().skip(1).collect();
+    let mut verbose=std::env::var("FULL_DIVE_DEBUG").as_deref()==Ok("1");
+    if args.first().map(String::as_str)==Some("--debug"){verbose=true;args.remove(0);}
+    if args.first().map(String::as_str)==Some("--overlay") && args.get(1).map(String::as_str)==Some("--debug"){verbose=true;args.remove(1);}
+    debug_log::init(verbose);
+    // Chrome invokes this same executable with its extension origin as argv[1].
+    // The installer registers a dedicated launcher batch-free via native host manifest,
+    // so the origin itself is the native-host mode selector.
+    const EXT_ID:&str=include_str!("../windows/extension-id.txt");
+    let origin=format!("chrome-extension://{}/",EXT_ID.trim());
+    if args.first().map(String::as_str)==Some("--native-host") || args.first().map(|s|s.trim_end_matches('/'))==Some(origin.trim_end_matches('/')){
+        debug_log::event("startup","Chrome native host mode");
+        if let Err(e)=bridge::host(){debug_log::detail("host_error",&e);eprintln!("{e}");std::process::exit(1);}
+        return;
+    }
+    if args.first().map(String::as_str)==Some("--overlay") || (cfg!(windows) && args.is_empty()){
+        debug_log::event("startup","Overlay mode");
+        println!("Diagnostic log: {}",debug_log::path());
+        if let Err(e)=overlay::run(){debug_log::event("overlay_error",&e);eprintln!("Overlay failed: {e}");std::process::exit(1);}
+        debug_log::event("shutdown","Overlay message loop exited normally");
+        return;
+    }
+    if args.first().map(String::as_str)==Some("--cli"){args.remove(0);}
+    let mut dry=false;
+    let mut voice=false;
+    let mut speak=false;
+    loop {
+        match args.first().map(String::as_str) {
+            Some("--dry-run")=>dry=true,
+            Some("--voice")=>{voice=true;speak=true;},
+            Some("--speak")=>speak=true,
+            Some("--mic-devices")=>{println!("{}",platform::mic_devices());return;},
+            Some("--mic-test")=>{
+                println!("Capture and gain test only. Audio is not saved or transcribed.");
+                match platform::mic_test(|_,detail|println!("{detail}")){
+                    Ok(())=>println!("Microphone capture completed."),
+                    Err(e)=>{eprintln!("{e}");std::process::exit(1);}
+                }
+                return;
+            },
+            Some("--whisper-self-test")=>{
+                println!("Known local TTS sample: Open YouTube.\nNo microphone access, no actions executed, no audio saved.");
+                match platform::whisper_self_test(){
+                    Ok(text)=>{
+                        let (errors,count)=audio::word_errors("open YouTube",&text);
+                        println!("Whisper recognized: {text}\nWord errors: {errors}/{count}");
+                        debug_log::detail("self_test_transcript",&text);
+                        if errors!=0{std::process::exit(1);}
+                    }
+                    Err(e)=>{eprintln!("Whisper self-test failed: {e}");std::process::exit(1);}
+                }
+                return;
+            },
+            Some("--speech-status")=>{println!("{}",platform::speech_status());return;},
+            Some("--speech-compare")=>{
+                let reference=args.get(1..).unwrap_or(&[]).join(" ");
+                let reference=if reference.trim().is_empty(){"open YouTube"}else{reference.trim()};
+                println!("Speak exactly: {reference}\nWait for Speak now. Neither transcript will be executed.");
+                match platform::compare_speech(|_,detail|println!("{detail}")){
+                    Ok(results)=>{
+                        for (engine,elapsed,result) in results{
+                            match result{
+                                Ok(text)=>{
+                                    let (errors,count)=audio::word_errors(reference,&text);
+                                    let wer=if count==0{0.0}else{100.0*errors as f64/count as f64};
+                                    let route_match=match(router::route(reference),router::route(audio::spoken_command(&text))){(Ok(a),Ok(b))=>a==b,_=>false};
+                                    println!("\n{engine}: {text}\nWord errors: {errors}/{count} (WER {wer:.0}%) | Local rule match: {route_match} | Decode: {elapsed} ms");
+                                    debug_log::event("speech_compare",&format!("{engine}: errors={errors}/{count} route_match={route_match} elapsed_ms={elapsed}"));
+                                    debug_log::detail("transcript",&text);
+                                }
+                                Err(e)=>{println!("\n{engine}: FAILED: {e} ({elapsed} ms)");debug_log::detail("speech_compare_error",&e);}
+                            }
+                        }
+                    }
+                    Err(e)=>{eprintln!("{e}");std::process::exit(1);}
+                }
+                return;
+            },
+            Some("--speech-test")=>{
+                println!("Testing offline microphone only. No command will be executed.");
+                match platform::listen(|_,detail|println!("{detail}")){
+                    Ok(text)=>{debug_log::detail("transcript",&text);println!("Recognized: {text}");}
+                    Err(e)=>{eprintln!("Offline recognition failed: {e}");std::process::exit(1);}
+                }
+                return;
+            },
+            Some("--voices")=>{match platform::voices(){Ok(v)=>println!("{v}"),Err(e)=>{eprintln!("{e}");std::process::exit(1);}}return;},
+            _=>break,
+        }
+        args.remove(0);
+    }
+    if dry && voice { eprintln!("Dry run cannot access the microphone. Type commands instead."); return; }
+    if dry {speak=false;}
+    let mut delay=0u64;
+    if args.first().map(String::as_str)==Some("--delay-ms"){
+        delay=args.get(1).and_then(|s|s.parse::<u64>().ok()).filter(|v|*v<=10000).unwrap_or_else(||{eprintln!("Delay must be 0–10000 ms.");std::process::exit(2)});
+        args.drain(..2);
+    }
+    if args.first().map(String::as_str)==Some("--help"){println!("{HELP}");return;}
+    let mut session=Session{ speak, ..Session::default() };
+    if !args.is_empty(){
+        if !dry && delay>0{std::thread::sleep(Duration::from_millis(delay));}
+        let (_,success)=session.handle(&args.join(" "),dry,false);
+        if !success{std::process::exit(1);}
+        return;
+    }
+    println!("Full Dive Windows v0.4.7 | Local commands only | Type help or quit.");
+    if voice { println!("Offline voice: press Enter to listen, or type a command. Transcripts require review before execution."); }
+    loop{
+        print!("> ");if io::stdout().flush().is_err(){break;}
+        let mut line=String::new();
+        match io::stdin().read_line(&mut line){
+            Ok(0)|Err(_)=>break,
+            Ok(_) if line.trim().is_empty() && voice=>{
+                println!("Initializing microphone. Wait for Speak now.");
+                match platform::listen(|_,detail|println!("{detail}")){
+                    Ok(transcript) if !transcript.trim().is_empty()=>{
+                        println!("Heard: {transcript}");
+                        print!("Press Enter to execute, or type anything to discard: ");
+                        if io::stdout().flush().is_err(){break;}
+                        let mut confirm=String::new();
+                        match io::stdin().read_line(&mut confirm) {
+                            Ok(n) if n>0 && confirm.trim().is_empty()=>{
+                                if delay>0{std::thread::sleep(Duration::from_millis(delay));}
+                                if !session.handle(audio::spoken_command(&transcript),false,true).0 {break;}
+                            }
+                            _=>println!("Discarded transcript."),
+                        }
+                    }
+                    Ok(_)=>eprintln!("No transcript."),
+                    Err(e)=>eprintln!("Offline recognition failed: {e}"),
+                }
+            },
+            Ok(_) if line.trim().is_empty()=>continue,
+            Ok(_)=>{
+                if !dry && delay>0{std::thread::sleep(Duration::from_millis(delay));}
+                if !session.handle(line.trim_end_matches(['\r','\n']),dry,true).0 {break;}
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn pending_followups(){
+        let mut s=Session::default();assert!(s.handle("open",true,true).1);
+        assert_eq!(s.resolve("github").unwrap(),Action::OpenUrl("https://github.com".into()));
+        assert!(s.handle("find on page",true,true).1);
+        assert_eq!(s.resolve("Rust").unwrap(),Action::Browser(json!({"op":"find_text","value":"Rust"})));
+        assert!(s.handle("search",true,true).1);
+        assert_eq!(s.resolve("cancel").unwrap(),Action::Cancel);
+    }
+    #[test] fn dry_run_never_stages(){
+        let mut s=Session::default();assert!(s.handle("prepare block 1",true,true).1);
+        assert!(s.prepared.is_none());assert!(s.handle("run the command",true,true).1);
+    }
+    #[test] fn shell_language_allowlist(){
+        assert!(is_powershell("language-powershell"));assert!(is_powershell("language-ps1"));
+        assert!(!is_powershell("language-bash"));assert!(!is_powershell(""));assert!(!is_powershell("language-python"));
+    }
+}

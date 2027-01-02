@@ -1,0 +1,609 @@
+[
+  {
+    "phrase": "open YouTube",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "navigate",
+        "url": "https://youtube.com"
+      }
+    },
+    "mac_tuple": [
+      "navigate",
+      "https://youtube.com"
+    ]
+  },
+  {
+    "phrase": "open GitHub",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "navigate",
+        "url": "https://github.com"
+      }
+    },
+    "mac_tuple": [
+      "navigate",
+      "https://github.com"
+    ]
+  },
+  {
+    "phrase": "visit example.com",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "navigate",
+        "url": "https://example.com"
+      }
+    },
+    "mac_tuple": [
+      "navigate",
+      "https://example.com"
+    ]
+  },
+  {
+    "phrase": "search for Rust",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "navigate",
+        "url": "https://www.google.com/search?q=Rust"
+      }
+    },
+    "mac_tuple": [
+      "navigate",
+      "https://www.google.com/search?q=Rust"
+    ]
+  },
+  {
+    "phrase": "open Chrome",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "chrome",
+      "action": {
+        "kind": "open_browser"
+      }
+    },
+    "mac_tuple": [
+      "open_browser",
+      null
+    ]
+  },
+  {
+    "phrase": "open a new tab",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "new_tab"
+      }
+    },
+    "mac_tuple": [
+      "new_tab",
+      null
+    ]
+  },
+  {
+    "phrase": "open a new window",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "new_window"
+      }
+    },
+    "mac_tuple": [
+      "new_window",
+      null
+    ]
+  },
+  {
+    "phrase": "close this tab",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "close_tab"
+      }
+    },
+    "mac_tuple": [
+      "close_tab",
+      null
+    ]
+  },
+  {
+    "phrase": "reopen last closed tab",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "restore_tab"
+      }
+    },
+    "mac_tuple": [
+      "restore_tab",
+      null
+    ]
+  },
+  {
+    "phrase": "next tab",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "next_tab"
+      }
+    },
+    "mac_tuple": [
+      "next_tab",
+      null
+    ]
+  },
+  {
+    "phrase": "previous tab",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "previous_tab"
+      }
+    },
+    "mac_tuple": [
+      "previous_tab",
+      null
+    ]
+  },
+  {
+    "phrase": "list tabs",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "list_tabs"
+      }
+    },
+    "mac_tuple": [
+      "list_tabs",
+      null
+    ]
+  },
+  {
+    "phrase": "what page am i on",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "page_info"
+      }
+    },
+    "mac_tuple": [
+      "page_info",
+      null
+    ]
+  },
+  {
+    "phrase": "go back",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "back"
+      }
+    },
+    "mac_tuple": [
+      "back",
+      null
+    ]
+  },
+  {
+    "phrase": "go forward",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "forward"
+      }
+    },
+    "mac_tuple": [
+      "forward",
+      null
+    ]
+  },
+  {
+    "phrase": "refresh this page",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "reload"
+      }
+    },
+    "mac_tuple": [
+      "reload",
+      null
+    ]
+  },
+  {
+    "phrase": "read this page",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "read_page"
+      }
+    },
+    "mac_tuple": [
+      "read_page",
+      null
+    ]
+  },
+  {
+    "phrase": "play the first video",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "play_result"
+      }
+    },
+    "mac_tuple": [
+      "play_result",
+      null
+    ]
+  },
+  {
+    "phrase": "switch to the third tab",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "select_tab",
+        "index": 3
+      }
+    },
+    "mac_tuple": [
+      "select_tab",
+      3
+    ]
+  },
+  {
+    "phrase": "switch to Gmail tab",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "tab_title",
+        "title": "Gmail"
+      }
+    },
+    "mac_tuple": [
+      "tab_title",
+      "Gmail"
+    ]
+  },
+  {
+    "phrase": "scroll down",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "scroll",
+        "pixels": 600
+      }
+    },
+    "mac_tuple": [
+      "scroll",
+      600
+    ]
+  },
+  {
+    "phrase": "scroll up a little",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "scroll",
+        "pixels": -250
+      }
+    },
+    "mac_tuple": [
+      "scroll",
+      -250
+    ]
+  },
+  {
+    "phrase": "scroll down a lot",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "scroll",
+        "pixels": 1200
+      }
+    },
+    "mac_tuple": [
+      "scroll",
+      1200
+    ]
+  },
+  {
+    "phrase": "scroll to the top",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "scroll_edge",
+        "edge": "top"
+      }
+    },
+    "mac_tuple": [
+      "scroll_edge",
+      "top"
+    ]
+  },
+  {
+    "phrase": "scroll to the bottom",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "scroll_edge",
+        "edge": "bottom"
+      }
+    },
+    "mac_tuple": [
+      "scroll_edge",
+      "bottom"
+    ]
+  },
+  {
+    "phrase": "zoom in",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "zoom",
+        "steps": 1
+      }
+    },
+    "mac_tuple": [
+      "zoom_in",
+      null
+    ]
+  },
+  {
+    "phrase": "zoom out",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "zoom",
+        "steps": -1
+      }
+    },
+    "mac_tuple": [
+      "zoom_out",
+      null
+    ]
+  },
+  {
+    "phrase": "reset zoom",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "zoom",
+        "steps": 0
+      }
+    },
+    "mac_tuple": [
+      "zoom_reset",
+      null
+    ]
+  },
+  {
+    "phrase": "press enter",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "key",
+        "key": "enter"
+      }
+    },
+    "mac_tuple": [
+      "enter",
+      null
+    ]
+  },
+  {
+    "phrase": "press escape",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "key",
+        "key": "escape"
+      }
+    },
+    "mac_tuple": [
+      "escape",
+      null
+    ]
+  },
+  {
+    "phrase": "click the Compose button",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "click",
+        "label": "Compose"
+      }
+    },
+    "mac_tuple": [
+      "click",
+      "Compose"
+    ]
+  },
+  {
+    "phrase": "type Hello World",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "type_text",
+        "text": "Hello World"
+      }
+    },
+    "mac_tuple": [
+      "type",
+      "Hello World"
+    ]
+  },
+  {
+    "phrase": "type Rust into the search box",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "type_search",
+        "text": "Rust"
+      }
+    },
+    "mac_tuple": [
+      "type_search",
+      "Rust"
+    ]
+  },
+  {
+    "phrase": "pause the video",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "media",
+        "operation": "pause"
+      }
+    },
+    "mac_tuple": [
+      "media",
+      "pause"
+    ]
+  },
+  {
+    "phrase": "mute the video",
+    "windows": true,
+    "mac": true,
+    "expected": {
+      "version": 1,
+      "target": "auto",
+      "action": {
+        "kind": "media",
+        "operation": "mute"
+      }
+    },
+    "mac_tuple": [
+      "media",
+      "mute"
+    ]
+  },
+  {
+    "phrase": "Open a tab in the Brave Browser.",
+    "windows": true,
+    "mac": false,
+    "expected": {
+      "version": 1,
+      "target": "brave",
+      "action": {
+        "kind": "new_tab"
+      }
+    },
+    "mac_tuple": null
+  },
+  {
+    "phrase": "open a new tab in Edge",
+    "windows": true,
+    "mac": false,
+    "expected": {
+      "version": 1,
+      "target": "edge",
+      "action": {
+        "kind": "new_tab"
+      }
+    },
+    "mac_tuple": null
+  }
+]

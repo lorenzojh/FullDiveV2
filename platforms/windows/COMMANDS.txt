@@ -1,0 +1,70 @@
+FULL DIVE WINDOWS — local commands use zero AI tokens.
+
+BROWSER (Chrome bridge; URL opens/search also work without it)
+  open github                         open a URL or known website
+  go to example dot com slash page    spoken-style URL
+  search for Rust                     Google search
+  search YouTube for rust tutorials   YouTube search
+  search for Paris on Wikipedia       Wikipedia search
+  search this site for rust           site-specific search
+  open browser                         launch Chrome
+  new tab / open a new window          tabs and windows
+  open a tab in the Brave browser      blank page, no extension required
+  open a new tab in Chrome / Edge      blank page, no extension required
+  open Brave / open Edge               launch the named application
+  close this tab / reopen last tab
+  next tab / previous tab
+  switch to the third tab
+  switch to Wikipedia tab             unique tab title
+  list tabs / page info / chrome url
+  go back / go forward / refresh
+  scroll down / scroll up a little / scroll down a lot
+  scroll to the top / scroll to the bottom
+  zoom in / zoom out / reset zoom
+  inspect page / read this page        links and visible text
+  click the Search button             exact unique visible control
+  type Rust into the search box       enter text, no submission
+  type Hello world                    focused editable element
+  press enter / press escape          page-level key actions
+  find on page Rust / find on page    local search (latter asks what)
+  select all / copy selected text / paste / copy this page url
+  play the first video                first visible YouTube search result
+  play the video / pause the video / mute the video / unmute the video
+
+DESKTOP (Windows local)
+  open notepad / launch calculator / open file explorer
+  open terminal / open app Microsoft Store
+  list windows / active app / inspect desktop / focused element
+  pwd / ls / cd C:\Users / whoami / uptime / df / git status
+
+CHATGPT CODE (Chrome bridge; active ChatGPT tab)
+  copy the latest code block / copy the second code block
+  prepare the latest code block / prepare block 2
+  prepare clipboard powershell         review manually copied PowerShell
+  run the command                      review again, type RUN to confirm
+  cancel command
+
+SESSION
+  open / search                         prompt for missing value
+  again                                 repeat last successful safe action
+  help / quit
+  --dry-run                             never execute actions
+  --delay-ms 3000                       time to switch focus for desktop inspection
+  --voice            push-to-talk offline speech input and local speech output
+  --speak            typed input with offline spoken replies
+  --voices           list available offline recognizers and voices
+  --overlay          floating controller (default on Windows)
+  --cli              start original command-line interface
+
+NEW DESKTOP TOOLS
+  inspect active window               bounded local accessibility tree
+  desktop click Save                  exact unique visible accessible control
+  desktop set text Hello              replace focused accessible field, no submission
+  read screen text                    in-memory Windows OCR of visible foreground window
+
+OPTIONAL OPENROUTER (configure locally with start-ai.ps1)
+  ai status                           configured model IDs and automatic fallback status
+  ask ai explain what you can do      text-only model answer or action proposal
+  approve action                      run one validated, reviewed action
+  reject action / ai reset            discard the task and pending action
+  ai continue                         explicitly share the approved tool result and plan next step
