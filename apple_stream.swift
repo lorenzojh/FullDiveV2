@@ -36,6 +36,13 @@ func start() {
         }
     }
 }
+func silenceTolerance(_ text: String) -> Double {
+    let t = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+    if t.range(of: "(^| )(and|then|for|to|the|a|in|on)$", options: .regularExpression) != nil || ["open", "open up", "type", "search", "click", "press", "switch", "enter"].contains(t) { return 1.8 }
+    if t.range(of: "^(type|enter|search|look up|find) ", options: .regularExpression) != nil { return 1.2 }
+    if ["scroll down", "scroll up", "close this tab", "next tab", "previous tab", "hit return", "reload", "zoom in", "zoom out", "cancel", "stop listening"].contains(t) { return 0.55 }
+    return 0.85
+}
 func finish() {
     if !transcript.isEmpty { emit("final",transcript) }
     start()
@@ -62,7 +69,7 @@ func run() {
     Timer.scheduledTimer(withTimeInterval:0.05,repeats:true) { _ in
         guard !restarting else { return }
         let now = Date()
-        if !transcript.isEmpty && now.timeIntervalSince(lastVoice)>0.55 && now.timeIntervalSince(lastChange)>0.35 { finish() }
+        if !transcript.isEmpty && now.timeIntervalSince(lastVoice)>silenceTolerance(transcript) && now.timeIntervalSince(lastChange)>0.35 { finish() }
         else if now.timeIntervalSince(started)>45 && now.timeIntervalSince(lastVoice)>0.6 { finish() }
     }
 }

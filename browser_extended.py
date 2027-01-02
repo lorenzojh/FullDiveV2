@@ -69,6 +69,13 @@ def javascript(code):
 def parse(text):
     text = normalize(text)
     lower = text.lower()
+    if re.fullmatch(r"(?:press|hit|click|tap) (?:the )?(?:enter|return)(?: key)?", lower): return "enter", None
+    if lower in ("open wiki", "open up wiki"): return "navigate", "https://en.wikipedia.org/"
+    if lower in ("keep scrolling down", "continue scrolling down"): return "scroll", 600
+    if lower in ("keep scrolling up", "continue scrolling up"): return "scroll", -600
+    m = re.fullmatch(r"open(?: up)? (google|youtube|wikipedia) and search(?: for)? (.+)", text, re.I)
+    if m:
+        return "navigate", {"google":"https://www.google.com/search?q=", "youtube":"https://www.youtube.com/results?search_query=", "wikipedia":"https://en.wikipedia.org/wiki/Special:Search?search="}[m[1].lower()] + quote_plus(m[2])
     from intent_rules import parse as alias_parse
     alias = alias_parse(lower)
     if alias: return alias
@@ -559,6 +566,8 @@ set active tab index of front window to {value}
     except Exception:
         failure("EXTENDED_BROWSER_FAILED")
 
+        if "Invalid index. (-1719)" in str(__import__("sys").exc_info()[1]):
+            return "I couldn't find an open Chrome window."
         if "not allowed to send keystrokes" in str(__import__('sys').exc_info()[1]):
             return "Enable Accessibility for the app launching FullDive in System Settings."
         return "I couldn't complete that browser command."

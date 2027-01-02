@@ -44,6 +44,9 @@ def ask_agent(text):
         action = browser.parse(text)
         if pending:
             (prefix, stamp), pending = pending, None
+            if not action and time.monotonic()-stamp < 5 and prefix == 'open' and re.fullmatch(r'google|twitter|youtube|github|gmail|facebook|instagram|wikipedia|wiki|chatgpt|yahoo|chrome|amazon|netflix',lower):
+                action = browser.parse('open '+text)
+                if action: event('SPEECH_FRAGMENT_JOINED',prefix='open')
             # Do not turn arbitrary conversation into a search. Require explicit continuation.
             if not action and time.monotonic()-stamp < 8 and lower.startswith("for ") and prefix == "search for":
                 action = browser.parse(prefix + " " + text[4:])
@@ -64,6 +67,8 @@ def ask_agent(text):
                 semantic_failed = True
                 failure('SEMANTIC_DISABLED_UNTIL_RESTART')
         elif action: event('REGEX_MATCH', action=action)
+        if not action and (lower in ('type','click','press','switch','enter') or re.search(r'\b(?:and|then|for|to|the)$',lower)):
+            event('SPEECH_INCOMPLETE'); return 'Please finish the command.'
         if not action:
             from cloud_intent import prepare
             request = prepare(text)
