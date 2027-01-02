@@ -1,0 +1,9 @@
+/target/
+/dist/
+/speech/
+*.log
+.env
+.env.*
+*.bin
+*.gguf
+*.wav
