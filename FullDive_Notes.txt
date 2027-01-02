@@ -1,0 +1,288 @@
+FULL DIVE — PROJECT STATUS AND DEVELOPMENT ROADMAP
+==================================================
+
+1. PROJECT OVERVIEW
+-------------------
+
+Full Dive is a lightweight, voice-controlled computer-use assistant
+being developed for Windows and macOS.
+
+The primary objective is to automate computers while minimizing AI
+token consumption, CPU usage, RAM usage, and application size.
+
+The system prioritizes deterministic commands and traditional
+automation tools before escalating to cloud-based AI models.
+
+Original repository:
+https://github.com/lorenzojh/FullDiveV2
+
+Current integration branch:
+unified-architecture
+
+The repository will eventually be renamed FullDive.
+
+
+2. APPLICATION SPECIFICATIONS
+-----------------------------
+
+Target operating systems: Windows and macOS
+Shared core language: Rust
+Target computers: 8–16 GB RAM, including lower-powered machines
+Dedicated GPU requirement: None
+Target installed application size: Under 200 MB
+Target idle RAM usage: Under 100 MB
+Target routine speech processing RAM usage: Under 1 GB
+
+These are development targets, not verified benchmarks.
+
+Speech-to-text: Entirely local
+Text-to-speech: Entirely local
+Routine command execution: Zero cloud AI tokens
+Cloud AI provider: OpenRouter
+Local AI language models: Not required
+Heavyweight edition: Deferred
+
+
+3. UNIFIED ARCHITECTURE
+-----------------------
+
+User voice or typed command
+        |
+Local speech recognition
+        |
+Shared Rust command and context engine
+        |
+Deterministic command matching
+        |
+        +-- Recognized command --> Native automation
+        |
+        +-- Complex command --> OpenRouter escalation
+                                        |
+                              Validated tool execution
+                                        |
+                              Result and status updates
+                                        |
+                              Local text-to-speech
+
+SHARED COMPONENTS:
+
+- Command definitions and routing
+- Conversation context
+- Task planning
+- AI provider integration
+- Browser automation
+- Logging and diagnostics
+- Permissions and action validation
+- Regression tests
+- Configuration management
+
+PLATFORM-SPECIFIC COMPONENTS:
+
+Windows:
+- Native Win32 overlay
+- Whisper speech recognition
+- Windows speech synthesis
+- Windows UI Automation
+- PowerShell and Windows APIs
+
+macOS:
+- Swift overlay
+- Apple Speech recognition
+- Native speech synthesis
+- AppleScript
+- macOS Accessibility APIs
+
+
+4. FEATURE SUMMARY
+------------------
+
+LOCAL SPEECH RECOGNITION
+Processes microphone input locally. Windows currently uses Whisper
+Base English with microphone amplification and diagnostic tools.
+
+LOCAL SPEECH SYNTHESIS
+Converts assistant responses into speech without using cloud audio
+services.
+
+DETERMINISTIC COMMAND ROUTING
+Recognizes routine commands without sending requests to an LLM.
+
+BROWSER AUTOMATION
+Opens websites, searches, manages tabs, navigates pages, scrolls,
+interacts with page elements, and controls media.
+
+DESKTOP AUTOMATION
+Launches applications, inspects windows, interacts with accessible
+controls, and supports operating-system-specific automation.
+
+FLOATING OVERLAY
+Lightweight, always-on-top interface displaying assistant status,
+transcripts, results, and available controls.
+
+CONTEXTUAL COMMANDS
+Allows follow-up instructions such as "next", "again", and
+"a little more" based on previous actions.
+
+ADAPTIVE LISTENING
+Adjusts speech detection according to whether the user appears
+to have finished speaking.
+
+AI ESCALATION
+Uses configurable cloud models when deterministic automation
+cannot resolve a request.
+
+VERBOSE DIAGNOSTICS
+Tracks microphone levels, recognition results, command routing,
+tool execution, errors, and timing.
+
+Not all features are fully integrated or tested on both platforms.
+
+
+5. DEVELOPMENT COMPLETED TO DATE
+--------------------------------
+
+[COMPLETE] Reviewed original FullDiveV2 architecture.
+
+[COMPLETE] Reviewed BUADive as lightweight automation inspiration.
+
+[COMPLETE] Developed Windows Rust prototype.
+
+[COMPLETE] Developed native Windows floating overlay.
+
+[COMPLETE] Implemented local Windows speech input and output.
+
+[COMPLETE] Added microphone amplification and diagnostic tests.
+
+[COMPLETE] Integrated Whisper Base English.
+
+[COMPLETE] Corrected Whisper transcript output configuration.
+
+[COMPLETE] Added deterministic command routing.
+
+[COMPLETE] Added browser extension and desktop automation tools.
+
+[COMPLETE] Added OpenRouter integration.
+
+[COMPLETE] Developed browser-specific tab-opening commands.
+
+[COMPLETE] Reached Windows prototype version 0.4.7.
+
+[COMPLETE] Reviewed recent FullDiveV2 upstream improvements.
+
+[COMPLETE] Agreed on cross-platform architecture and resource targets.
+
+[COMPLETE] Obtained GitHub collaborator access.
+
+[COMPLETE] Created unified-architecture integration branch.
+
+[COMPLETE] Imported Windows source into original GitHub repository.
+
+[COMPLETE] Published integration branch to GitHub.
+
+[PREPARED] Created Mac baseline backup tag locally.
+           Remote publication has not been confirmed.
+
+[PREPARED] Defined initial shared Rust command contract.
+
+[PREPARED] Created initial shared Rust core library.
+
+[PREPARED] Created 37 cross-platform command regression cases.
+
+[COMPLETE] Passed 35/35 Mac command-mapping fixture tests.
+           This did not test the actual Mac parser.
+
+[PENDING] Publish Step 2 integration package to GitHub.
+
+[PENDING] Verify actual Mac parser and Windows Rust contract tests.
+
+
+6. REMAINING DEVELOPMENT CHECKLIST
+----------------------------------
+
+PHASE 1: SHARED INTELLIGENCE
+
+[ ] Publish and verify the shared command contract.
+[ ] Extract deterministic routing into the shared Rust core.
+[ ] Unify command aliases.
+[ ] Implement shared contextual command handling.
+[ ] Implement command fragment joining.
+[ ] Implement standardized action results and error handling.
+[ ] Implement platform capability detection.
+
+PHASE 2: SHARED AUTOMATION
+
+[ ] Unify browser automation across platforms.
+[ ] Develop standardized desktop automation interfaces.
+[ ] Expand Chrome, Brave, and Edge compatibility.
+[ ] Connect platform-specific engines to the shared core.
+[ ] Eliminate unnecessary duplicated code.
+
+PHASE 3: VOICE AND AI
+
+[ ] Implement adaptive listening on Windows.
+[ ] Improve continuous listening.
+[ ] Implement speech interruption and echo handling.
+[ ] Unify AI provider interfaces.
+[ ] Implement lightweight cloud model escalation.
+[ ] Improve token usage tracking.
+[ ] Unify configuration and credential management.
+
+PHASE 4: TESTING AND OPTIMIZATION
+
+[ ] Establish automated Windows and macOS regression tests.
+[ ] Perform comprehensive browser automation testing.
+[ ] Perform comprehensive desktop automation testing.
+[ ] Measure speech recognition accuracy and latency.
+[ ] Measure idle and peak RAM usage.
+[ ] Measure installed application size.
+[ ] Optimize CPU usage and idle performance.
+[ ] Verify operation on low-powered computers.
+[ ] Produce Windows and macOS release packages.
+
+PHASE 5: FINAL MERGER
+
+[ ] Confirm both platforms work with the shared core.
+[ ] Review and approve the integration branch.
+[ ] Merge unified-architecture into main.
+[ ] Rename GitHub repository to FullDive.
+[ ] Establish unified release and versioning workflow.
+
+
+7. DEVELOPMENT STRATEGY
+-----------------------
+
+Maintain one shared repository and one long-term main branch.
+
+Use temporary feature branches when necessary.
+
+Retain native platform-specific tools where they provide performance
+or operating-system compatibility advantages.
+
+Gradually migrate shared functionality into Rust rather than
+rewriting both applications simultaneously.
+
+Continue development in larger batches, with automated regression
+tests throughout and comprehensive manual testing at major
+integration milestones.
+
+Do not merge into main until both operating systems are validated.
+
+Prioritize the lightweight edition exclusively.
+
+
+8. CURRENT IMMEDIATE OBJECTIVE
+------------------------------
+
+Upload the Step 2 command contract and shared Rust library to the
+unified-architecture branch.
+
+Complete the initial cross-platform parser tests.
+
+Continue developing the shared intelligence engine without waiting
+for every manual test to finish.
+
+Maintain the guiding principle:
+
+MAXIMUM FUNCTIONALITY.
+MINIMUM COMPUTATIONAL OVERHEAD.
+MINIMUM AI TOKEN CONSUMPTION.
