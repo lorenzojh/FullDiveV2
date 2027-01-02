@@ -1,7 +1,6 @@
-//! Test-only adapter for the unchanged Windows v0.4.7 parser.
+//! Contract regression adapter for the extracted deterministic parser.
 //! No platform.rs, native automation, AI, speech or network is linked here.
-#[path = "../../../platforms/windows/src/router.rs"]
-mod legacy;
+use full_dive_core::router as legacy;
 use full_dive_core::{BrowserAction as B, Command, Edge, Key, Media, Target};
 use legacy::{Action, App};
 use serde_json::Value;

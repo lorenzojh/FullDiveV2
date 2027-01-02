@@ -125,3 +125,6 @@ mod tests {
         assert_eq!(Command::from_json(&serde_json::to_string(&c).unwrap()).unwrap(), c);
     }
 }
+
+// Shared deterministic parser; execution remains in platform adapters.
+pub mod router;

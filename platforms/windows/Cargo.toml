@@ -6,6 +6,7 @@ description = "Local-first Windows computer-use prototype"
 
 [dependencies]
 serde_json = "1"
+full-dive-core = { path = "../../crates/full-dive-core" }
 
 [profile.release]
 opt-level = "s"
